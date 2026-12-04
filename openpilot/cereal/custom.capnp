@@ -362,6 +362,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     bigModelReady @25;
     belowMadsMinEngageSpeed @26;
     jetlinkLost @27;
+    accTurnedOffByCar @28;  # Rivian: the stock ACM left ACC on its own while openpilot was engaged
   }
 }
 

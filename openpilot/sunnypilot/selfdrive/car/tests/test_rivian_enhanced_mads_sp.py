@@ -9,6 +9,8 @@ setting on. With it off, MADS is stock and this code emits nothing.
 """
 from unittest.mock import MagicMock
 
+import pytest
+
 from openpilot.cereal import custom, log
 from opendbc.car import structs
 from openpilot.common.constants import CV
@@ -214,3 +216,32 @@ class TestRivianEnhancedMadsWithStateMachine:
     mads.enabled = mads.active = True
     self._frame(ev, mads, sd)
     assert [self._frame(ev, mads, sd, gear=GearShifter.park) for _ in range(3)][-1] == State.disabled
+
+
+class TestRivianAcmSelfExit:
+  # carstate sets carFaultedNonCritical on the frame the stock ACM leaves ACC with no driver input
+  @staticmethod
+  def _exit(ev, enabled):
+    CS = structs.CarState.new_message()
+    CS.gearShifter = GearShifter.drive
+    CS.vEgo = 67 * CV.MPH_TO_MS
+    CS.carFaultedNonCritical = True
+    return ev.update(CS, Events(), enabled)
+
+  @pytest.mark.parametrize("enhanced", [True, False])
+  def test_alert_while_engaged(self, monkeypatch, enhanced):
+    ev = _make(monkeypatch, enhanced=enhanced)
+    assert self._exit(ev, enabled=True).has(EventNameSP.accTurnedOffByCar)
+
+  def test_no_alert_when_openpilot_disengaged_first(self, monkeypatch):
+    # openpilot's own spoofed cancel ends ACC the same way, after it has disengaged
+    ev = _make(monkeypatch)
+    assert not self._exit(ev, enabled=False).has(EventNameSP.accTurnedOffByCar)
+
+  def test_no_alert_without_flag(self, monkeypatch):
+    ev = _make(monkeypatch)
+    assert not _step(ev)[0].has(EventNameSP.accTurnedOffByCar)
+
+  def test_alert_defined(self):
+    from openpilot.sunnypilot.selfdrive.selfdrived.events import EVENTS_SP, ET
+    assert ET.PERMANENT in EVENTS_SP[EventNameSP.accTurnedOffByCar]
