@@ -6,6 +6,7 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import json
+import time
 import platform
 import os
 import glob
@@ -21,8 +22,7 @@ from openpilot.sunnypilot.mapd.live_map_data.osm_map_data import OsmMapData
 from openpilot.common.hardware.hw import Paths
 from openpilot.sunnypilot.mapd import AREA_MODE_AROUND, MAPD_PATH
 from openpilot.sunnypilot.mapd.mapd_installer import VERSION, update_installed_version
-from openpilot.sunnypilot.mapd.tile_download import delete_offline_maps, download_tiles, tiles_around
-from openpilot.sunnypilot.navd.helpers import coordinate_from_param
+from openpilot.sunnypilot.mapd.tile_download import delete_offline_maps, download_tiles, last_known_position, tiles_around
 
 # PFEIFER - MAPD {{
 params = Params()
@@ -127,7 +127,7 @@ class AreaDownloader:
   def start(self) -> bool:
     if self.busy:
       return False
-    position = coordinate_from_param("LastGPSPositionFused", params)
+    position = last_known_position(params)
     if position is None:
       cloudlog.warning("mapd: no saved position, can't download maps around it")
       return False
@@ -158,6 +158,22 @@ class AreaDownloader:
       params.put_bool("OsmAreaDownloading", False, block=True)
 
 
+class PositionSaver:
+  """Saves the car's position about once a minute while there is a GPS fix, fused or plain, so "Around Me" can be
+  centered on it later while parked."""
+  INTERVAL = 60.0
+
+  def __init__(self):
+    self._last_save = -self.INTERVAL
+
+  def update(self, live_map, now: float) -> None:
+    if not live_map.localizer_valid or live_map.last_position is None or now - self._last_save < self.INTERVAL:
+      return
+    position = live_map.last_position
+    params.put("MapdLastPosition", json.dumps({"latitude": position.latitude, "longitude": position.longitude}), block=True)
+    self._last_save = now
+
+
 def update_osm_db(area_downloader: AreaDownloader | None = None) -> None:
   if params.get_bool("OsmDbUpdatesCheck") and params.get("OsmAreaMode", return_default=True) == AREA_MODE_AROUND:
     params.put_bool("OsmDbUpdatesCheck", False, block=True)
@@ -186,6 +202,7 @@ def main_thread():
   rk = Ratekeeper(1, print_delay_threshold=None)
   live_map_sp = OsmMapData()
   area_downloader = AreaDownloader()
+  position_saver = PositionSaver()
 
   # Create folder needed for OSM
   try:
@@ -205,6 +222,7 @@ def main_thread():
 
     update_osm_db(area_downloader)
     live_map_sp.tick()
+    position_saver.update(live_map_sp, time.monotonic())
     rk.keep_time()
 
 

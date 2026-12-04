@@ -16,12 +16,30 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
+from openpilot.common.params import Params
+from openpilot.sunnypilot.navd.helpers import Coordinate, coordinate_from_param
+
 TILE_DEGREES = 2
 TILE_URL = "https://map-data.pfeifer.dev/offline/{lat}/{lon}.tar.gz"
 KM_PER_DEGREE = 111.32
 EARTH_RADIUS_KM = 6371.0
 
 Tile = tuple[int, int]  # (south edge latitude, west edge longitude), both multiples of TILE_DEGREES
+
+# Where "Around Me" is centered. MapdLastPosition is saved by mapd_manager from any GPS fix; the GPS fuser's
+# LastGPSPositionFused only exists after a fused fix, which many drives never reach, so it is only a fallback.
+POSITION_PARAMS = ("MapdLastPosition", "LastGPSPositionFused")
+
+
+def last_known_position(params: Params) -> Coordinate | None:
+  for key in POSITION_PARAMS:
+    try:
+      position = coordinate_from_param(key, params)
+    except (ValueError, TypeError):
+      position = None
+    if position is not None:
+      return position
+  return None
 
 
 def _tile_floor(value: float) -> int:

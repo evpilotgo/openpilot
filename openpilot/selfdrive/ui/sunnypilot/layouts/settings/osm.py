@@ -31,8 +31,7 @@ from openpilot.system.ui.sunnypilot.widgets.progress_bar import progress_item
 
 from openpilot.sunnypilot.mapd import AREA_MODE_AROUND
 from openpilot.sunnypilot.mapd.area_radius import format_bytes, radius_km_from_step, radius_label, radius_step_from_km, radius_steps
-from openpilot.sunnypilot.mapd.tile_download import tiles_around, tiles_size
-from openpilot.sunnypilot.navd.helpers import coordinate_from_param
+from openpilot.sunnypilot.mapd.tile_download import last_known_position, tiles_around, tiles_size
 
 MAP_PATH = Path(Paths.mapd_root()) / "offline"
 
@@ -104,7 +103,7 @@ class OSMLayout(Widget):
     return radius_km_from_step(self._radius_control.current_value, ui_state.is_metric)
 
   def _area_tiles(self):
-    position = coordinate_from_param("LastGPSPositionFused", ui_state.params)
+    position = last_known_position(ui_state.params)
     if position is None:
       return None
     return tiles_around(position.latitude, position.longitude, self._radius_km())
