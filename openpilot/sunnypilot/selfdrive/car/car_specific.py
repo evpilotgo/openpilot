@@ -38,7 +38,8 @@ class CarSpecificEventsSP:
       self.prev_gear = None
       self.gear_disable_frames = 0
 
-  def update(self, CS: structs.CarState, events: Events):
+  def update(self, CS: structs.CarState, events: Events, enabled: bool = False):
+    """enabled: selfdrived's engaged state before this frame"""
     events_sp = EventsSP()
 
     if self.CP.brand == 'chrysler':
@@ -62,8 +63,13 @@ class CarSpecificEventsSP:
           if events.has(EventName.resumeRequired):
             events.remove(EventName.resumeRequired)
 
-    elif self.rivian_enhanced_mads:
-      self._update_rivian_enhanced_mads(CS, events, events_sp)
+    elif self.CP.brand == 'rivian':
+      # carstate flags the frame the stock ACM leaves ACC with no driver input. Only while openpilot was engaged:
+      # after openpilot disengages first, its spoofed cancel makes the same exit
+      if CS.carFaultedNonCritical and enabled:
+        events_sp.add(EventNameSP.accTurnedOffByCar)
+      if self.rivian_enhanced_mads:
+        self._update_rivian_enhanced_mads(CS, events, events_sp)
 
     return events_sp
 
