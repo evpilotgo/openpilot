@@ -10,7 +10,8 @@ import requests
 
 from openpilot.common.params import Params
 from openpilot.sunnypilot.mapd import AREA_MODE_AROUND, AREA_MODE_COUNTRY, tile_download
-from openpilot.sunnypilot.mapd.tile_download import TILE_DEGREES, delete_offline_maps, download_tiles, tiles_around
+from openpilot.sunnypilot.mapd.tile_download import TILE_DEGREES, delete_offline_maps, download_tiles, last_known_position, tiles_around
+from openpilot.sunnypilot.navd.helpers import Coordinate
 
 TORONTO = (43.65, -79.38)
 
@@ -117,13 +118,14 @@ class TestMapdManagerAreaDownload:
     mocker.patch.object(mapd_manager, "params", self.params)
     mocker.patch.object(mapd_manager, "mem_params", self.params)
     for key in ("OsmAreaMode", "OsmRadiusKm", "OsmDbUpdatesCheck", "OsmAreaDownloading", "OSMDownloadProgress", "OsmLocal",
-                "LastGPSPositionFused"):
+                "LastGPSPositionFused", "MapdLastPosition"):
       self.params.remove(key)
     mapd_manager.mem_params.remove("OSMDownloadLocations")
     mocker.patch.object(mapd_manager, "cleanup_old_osm_data")
     self.root = tmp_path
     yield
-    for key in ("OsmAreaMode", "OsmRadiusKm", "OsmDbUpdatesCheck", "OsmAreaDownloading", "OsmLocal", "LastGPSPositionFused"):
+    for key in ("OsmAreaMode", "OsmRadiusKm", "OsmDbUpdatesCheck", "OsmAreaDownloading", "OsmLocal", "LastGPSPositionFused",
+                "MapdLastPosition"):
       self.params.remove(key)
 
   def _request_update(self, mode: int, position=TORONTO):
@@ -175,3 +177,64 @@ class TestMapdManagerAreaDownload:
     self.params.remove("OsmLocationName")
     self.params.remove("OsmStateName")
 
+
+  def test_any_gps_fix_position_is_used(self, mocker):
+    # MapdLastPosition (any GPS fix) wins over the fuser's position, which may be older or missing
+    download = mocker.patch.object(self.mm, "download_tiles", return_value=(1, 0))
+    self.params.put("OsmRadiusKm", 50, block=True)
+    self.params.put("MapdLastPosition", json.dumps({"latitude": 51.05, "longitude": -114.07}), block=True)
+    self._request_update(AREA_MODE_AROUND)  # also writes Toronto as LastGPSPositionFused
+    downloader = self.mm.AreaDownloader(str(self.root))
+    self.mm.update_osm_db(downloader)
+    downloader._thread.join(5)
+    assert download.call_args.args[0] == tiles_around(51.05, -114.07, 50)
+
+
+class _FakeLiveMap:
+  def __init__(self, valid, position):
+    self.localizer_valid, self.last_position = valid, position
+
+
+class TestPositionSaver:
+  @pytest.fixture(autouse=True)
+  def setup(self, mocker):
+    from openpilot.sunnypilot.mapd import mapd_manager
+    self.params = Params()
+    mocker.patch.object(mapd_manager, "params", self.params)
+    self.params.remove("MapdLastPosition")
+    self.saver = mapd_manager.PositionSaver()
+    yield
+    self.params.remove("MapdLastPosition")
+
+  def _saved(self):
+    return last_known_position(self.params)
+
+  def test_saves_with_a_fix(self):
+    self.saver.update(_FakeLiveMap(True, Coordinate(43.65, -79.38)), now=100.0)
+    pos = self._saved()
+    assert (pos.latitude, pos.longitude) == (43.65, -79.38)
+
+  def test_nothing_without_a_fix(self):
+    self.saver.update(_FakeLiveMap(False, Coordinate(43.65, -79.38)), now=100.0)
+    self.saver.update(_FakeLiveMap(True, None), now=200.0)
+    assert self._saved() is None
+
+  def test_at_most_once_a_minute(self):
+    self.saver.update(_FakeLiveMap(True, Coordinate(43.65, -79.38)), now=100.0)
+    self.saver.update(_FakeLiveMap(True, Coordinate(45.0, -75.0)), now=130.0)
+    assert self._saved().latitude == 43.65
+    self.saver.update(_FakeLiveMap(True, Coordinate(45.0, -75.0)), now=161.0)
+    assert self._saved().latitude == 45.0
+
+
+def test_last_known_position_fallback_and_bad_data():
+  params = Params()
+  params.remove("MapdLastPosition")
+  params.remove("LastGPSPositionFused")
+  assert last_known_position(params) is None
+  params.put("LastGPSPositionFused", json.dumps({"latitude": 1.0, "longitude": 2.0}), block=True)
+  assert last_known_position(params).latitude == 1.0
+  params.put("MapdLastPosition", "not json", block=True)
+  assert last_known_position(params).latitude == 1.0  # bad saved value skipped
+  params.remove("MapdLastPosition")
+  params.remove("LastGPSPositionFused")
