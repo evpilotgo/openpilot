@@ -118,20 +118,20 @@ class TestMapdManagerAreaDownload:
     mocker.patch.object(mapd_manager, "params", self.params)
     mocker.patch.object(mapd_manager, "mem_params", self.params)
     for key in ("OsmAreaMode", "OsmRadiusKm", "OsmDbUpdatesCheck", "OsmAreaDownloading", "OSMDownloadProgress", "OsmLocal",
-                "LastGPSPositionFused", "MapdLastPosition"):
+                "LastGPSPositionLLK", "MapdLastPosition"):
       self.params.remove(key)
     mapd_manager.mem_params.remove("OSMDownloadLocations")
     mocker.patch.object(mapd_manager, "cleanup_old_osm_data")
     self.root = tmp_path
     yield
-    for key in ("OsmAreaMode", "OsmRadiusKm", "OsmDbUpdatesCheck", "OsmAreaDownloading", "OsmLocal", "LastGPSPositionFused",
+    for key in ("OsmAreaMode", "OsmRadiusKm", "OsmDbUpdatesCheck", "OsmAreaDownloading", "OsmLocal", "LastGPSPositionLLK",
                 "MapdLastPosition"):
       self.params.remove(key)
 
   def _request_update(self, mode: int, position=TORONTO):
     self.params.put("OsmAreaMode", mode, block=True)
     if position:
-      self.params.put("LastGPSPositionFused", json.dumps({"latitude": position[0], "longitude": position[1]}), block=True)
+      self.params.put("LastGPSPositionLLK", json.dumps({"latitude": position[0], "longitude": position[1]}), block=True)
     self.params.put_bool("OsmDbUpdatesCheck", True, block=True)
 
   def test_around_mode_downloads_tiles_around_last_position(self, mocker):
@@ -179,11 +179,11 @@ class TestMapdManagerAreaDownload:
 
 
   def test_any_gps_fix_position_is_used(self, mocker):
-    # MapdLastPosition (any GPS fix) wins over the fuser's position, which may be older or missing
+    # MapdLastPosition (any GPS fix) wins over locationd's position, which may be older or missing
     download = mocker.patch.object(self.mm, "download_tiles", return_value=(1, 0))
     self.params.put("OsmRadiusKm", 50, block=True)
     self.params.put("MapdLastPosition", json.dumps({"latitude": 51.05, "longitude": -114.07}), block=True)
-    self._request_update(AREA_MODE_AROUND)  # also writes Toronto as LastGPSPositionFused
+    self._request_update(AREA_MODE_AROUND)  # also writes Toronto as LastGPSPositionLLK
     downloader = self.mm.AreaDownloader(str(self.root))
     self.mm.update_osm_db(downloader)
     downloader._thread.join(5)
@@ -230,11 +230,20 @@ class TestPositionSaver:
 def test_last_known_position_fallback_and_bad_data():
   params = Params()
   params.remove("MapdLastPosition")
-  params.remove("LastGPSPositionFused")
+  params.remove("LastGPSPositionLLK")
   assert last_known_position(params) is None
-  params.put("LastGPSPositionFused", json.dumps({"latitude": 1.0, "longitude": 2.0}), block=True)
+  params.put("LastGPSPositionLLK", json.dumps({"latitude": 1.0, "longitude": 2.0}), block=True)
   assert last_known_position(params).latitude == 1.0
   params.put("MapdLastPosition", "not json", block=True)
   assert last_known_position(params).latitude == 1.0  # bad saved value skipped
   params.remove("MapdLastPosition")
-  params.remove("LastGPSPositionFused")
+  params.remove("LastGPSPositionLLK")
+
+
+def test_unregistered_position_key_is_skipped(mocker):
+  # a fork without one of the position keys must not crash the settings screen or mapd
+  mocker.patch.object(tile_download, "POSITION_PARAMS", ("NotARealPositionKey", "MapdLastPosition"))
+  params = Params()
+  params.put("MapdLastPosition", json.dumps({"latitude": 3.0, "longitude": 4.0}), block=True)
+  assert last_known_position(params).latitude == 3.0
+  params.remove("MapdLastPosition")
