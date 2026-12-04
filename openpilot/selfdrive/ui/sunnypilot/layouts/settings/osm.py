@@ -41,6 +41,11 @@ class RadiusControlSP(OptionControlSP):
   units keeps (nearly) the same area."""
   def __init__(self, on_value_changed=None):
     super().__init__("OsmRadiusKm", 1, radius_steps(ui_state.is_metric), on_value_changed=on_value_changed)
+    self._read_param()  # the base class reads the stored km as if it were a step number
+
+  def show_event(self):
+    self._read_param()  # units or the stored distance may have changed since the screen was last open
+    super().show_event()
 
   def _read_param(self) -> None:
     self.max_value = radius_steps(ui_state.is_metric)
@@ -303,6 +308,7 @@ class OSMLayout(Widget):
 
   def show_event(self):
     self._scroller.show_event()
+    self._radius_control.show_event()  # drawn inline by its list item, so it does not get the show event on its own
     self._update_labels()
 
   def _update_state(self):

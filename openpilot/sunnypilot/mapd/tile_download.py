@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
-from openpilot.common.params import Params
+from openpilot.common.params import Params, UnknownKeyName
 from openpilot.sunnypilot.navd.helpers import Coordinate, coordinate_from_param
 
 TILE_DEGREES = 2
@@ -26,16 +26,16 @@ EARTH_RADIUS_KM = 6371.0
 
 Tile = tuple[int, int]  # (south edge latitude, west edge longitude), both multiples of TILE_DEGREES
 
-# Where "Around Me" is centered. MapdLastPosition is saved by mapd_manager from any GPS fix; the GPS fuser's
-# LastGPSPositionFused only exists after a fused fix, which many drives never reach, so it is only a fallback.
-POSITION_PARAMS = ("MapdLastPosition", "LastGPSPositionFused")
+# Where "Around Me" is centered. MapdLastPosition is saved by mapd_manager from any GPS fix; locationd's
+# LastGPSPositionLLK (saved once a minute with a good fix) is the fallback. A key this build does not register is skipped.
+POSITION_PARAMS = ("MapdLastPosition", "LastGPSPositionLLK")
 
 
 def last_known_position(params: Params) -> Coordinate | None:
   for key in POSITION_PARAMS:
     try:
       position = coordinate_from_param(key, params)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, UnknownKeyName):
       position = None
     if position is not None:
       return position
