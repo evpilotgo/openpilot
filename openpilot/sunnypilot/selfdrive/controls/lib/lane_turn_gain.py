@@ -9,7 +9,10 @@ desire is active, scale the part of the model's curvature that bends toward the 
   the slight pre-steer before a turn are left alone.
 - Full gain at low speed, none by TURN_GAIN_SPEED_BP[-1].
 - Blended in and out over ~0.5 s, so the blinker cancelling mid-unwind doesn't step the command.
-- The gain never pushes past TURN_GAIN_MAX_CURVATURE: turns the model already makes tight are left to it.
+- The gain never pushes past the max curvature: turns the model already makes tight are left to it.
+- Right turns get more: they go into the near lane and need a tighter radius than a left turn across to the
+  far lane. On route 0000009e, 6 of 12 right turns needed the driver with the 1.3 gain (one ended in the
+  oncoming lane), against 1 of 9 left turns.
 - clip_curvature and the car's steering limits still apply afterwards.
 
 Curvature sign: positive = right (controls steer from -desired_curvature).
@@ -21,9 +24,11 @@ from openpilot.common.realtime import DT_CTRL
 
 TurnDirection = custom.ModelDataV2SP.TurnDirection
 
-TURN_GAIN = 1.3
+TURN_GAIN = 1.3                    # left turns
+TURN_GAIN_RIGHT = 1.5
 TURN_GAIN_MIN_CURVATURE = 0.02     # 1/m (50 m radius)
 TURN_GAIN_MAX_CURVATURE = 0.14     # 1/m (~7 m radius), the gain never pushes past this (the model alone still can)
+TURN_GAIN_MAX_CURVATURE_RIGHT = 0.16  # 1/m (~6.3 m radius)
 TURN_GAIN_SPEED_BP = [4.5, 8.0]    # m/s, full gain up to ~10 mph, none from ~18 mph
 TURN_GAIN_SPEED_V = [1.0, 0.0]
 TURN_GAIN_BLEND_RATE = 2.0         # blend units per second (0 -> 1 in 0.5 s)
@@ -61,10 +66,13 @@ class LaneTurnGain:
       self.direction = 0.0
       return curvature
 
-    gain = 1.0 + (TURN_GAIN - 1.0) * self.blend * float(np.interp(v_ego, TURN_GAIN_SPEED_BP, TURN_GAIN_SPEED_V))
+    right = self.direction > 0.0
+    full_gain = TURN_GAIN_RIGHT if right else TURN_GAIN
+    max_curvature = TURN_GAIN_MAX_CURVATURE_RIGHT if right else TURN_GAIN_MAX_CURVATURE
+    gain = 1.0 + (full_gain - 1.0) * self.blend * float(np.interp(v_ego, TURN_GAIN_SPEED_BP, TURN_GAIN_SPEED_V))
     excess = self.direction * curvature - TURN_GAIN_MIN_CURVATURE
     if excess <= 0.0:
       return curvature
     tightened = self.direction * curvature + (gain - 1.0) * excess
-    tightened = min(tightened, max(self.direction * curvature, TURN_GAIN_MAX_CURVATURE))
+    tightened = min(tightened, max(self.direction * curvature, max_curvature))
     return self.direction * tightened

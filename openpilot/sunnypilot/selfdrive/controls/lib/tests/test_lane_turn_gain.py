@@ -3,7 +3,8 @@ import unittest
 from openpilot.cereal import log
 
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_gain import (
-  LaneTurnGain, TurnDirection, TURN_GAIN, TURN_GAIN_MIN_CURVATURE, TURN_GAIN_MAX_CURVATURE, TURN_GAIN_SPEED_BP,
+  LaneTurnGain, TurnDirection, TURN_GAIN, TURN_GAIN_RIGHT, TURN_GAIN_MIN_CURVATURE, TURN_GAIN_MAX_CURVATURE,
+  TURN_GAIN_MAX_CURVATURE_RIGHT, TURN_GAIN_SPEED_BP,
 )
 
 LEFT, RIGHT, NONE = TurnDirection.turnLeft, TurnDirection.turnRight, TurnDirection.none
@@ -29,7 +30,7 @@ class TestLaneTurnGain(unittest.TestCase):
   def test_right_turn_tightened(self):
     k = 0.08
     out = settle(LaneTurnGain(), k, 3.0, RIGHT)
-    self.assertAlmostEqual(out, k + (TURN_GAIN - 1.0) * (k - TURN_GAIN_MIN_CURVATURE), places=6)
+    self.assertAlmostEqual(out, k + (TURN_GAIN_RIGHT - 1.0) * (k - TURN_GAIN_MIN_CURVATURE), places=6)
 
   def test_no_turn_desire_no_change(self):
     self.assertEqual(settle(LaneTurnGain(), -0.08, 3.0, NONE), -0.08)
@@ -76,6 +77,17 @@ class TestLaneTurnGain(unittest.TestCase):
     self.assertAlmostEqual(out, -TURN_GAIN_MAX_CURVATURE, places=6)
     # the model alone past the cap: untouched
     self.assertEqual(settle(LaneTurnGain(), -0.16, 3.0, LEFT), -0.16)
+
+  def test_right_gets_more_than_left(self):
+    k = 0.08
+    right = settle(LaneTurnGain(), k, 3.0, RIGHT)
+    left = -settle(LaneTurnGain(), -k, 3.0, LEFT)
+    self.assertGreater(right, left)
+    self.assertAlmostEqual(left, k + (TURN_GAIN - 1.0) * (k - TURN_GAIN_MIN_CURVATURE), places=6)
+
+  def test_right_cap(self):
+    self.assertAlmostEqual(settle(LaneTurnGain(), 0.13, 3.0, RIGHT), TURN_GAIN_MAX_CURVATURE_RIGHT, places=6)
+    self.assertEqual(settle(LaneTurnGain(), 0.17, 3.0, RIGHT), 0.17)
 
   def test_enum_read_from_message(self):
     # controlsd gets the direction from a capnp reader, not a plain int: this is what failed on the first drive
