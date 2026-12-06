@@ -4,7 +4,7 @@ from openpilot.cereal import log
 
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_gain import (
   LaneTurnGain, TurnDirection, TURN_GAIN, TURN_GAIN_RIGHT, TURN_GAIN_MIN_CURVATURE, TURN_GAIN_MAX_CURVATURE,
-  TURN_GAIN_MAX_CURVATURE_RIGHT, TURN_GAIN_SPEED_BP,
+  TURN_GAIN_MAX_CURVATURE_RIGHT, TURN_GAIN_SPEED_BP, TURN_GAIN_RANGE,
 )
 
 LEFT, RIGHT, NONE = TurnDirection.turnLeft, TurnDirection.turnRight, TurnDirection.none
@@ -99,6 +99,27 @@ class TestLaneTurnGain(unittest.TestCase):
         direction = ev.modelDataV2SP.laneTurnDirection
         out = settle(LaneTurnGain(), k, 3.0, direction)
       self.assertGreater(abs(out), abs(k), name)
+
+  def test_user_gains(self):
+    g = LaneTurnGain()
+    g.set_gains(1.1, 1.7)
+    k = 0.08
+    self.assertAlmostEqual(settle(g, -k, 3.0, LEFT), -(k + 0.1 * (k - TURN_GAIN_MIN_CURVATURE)), places=6)
+    g2 = LaneTurnGain()
+    g2.set_gains(1.1, 1.7)
+    self.assertAlmostEqual(settle(g2, k, 3.0, RIGHT), k + 0.7 * (k - TURN_GAIN_MIN_CURVATURE), places=6)
+
+  def test_user_gain_1_is_off(self):
+    g = LaneTurnGain()
+    g.set_gains(1.0, 1.0)
+    self.assertEqual(settle(g, 0.08, 3.0, RIGHT), 0.08)
+
+  def test_user_gains_clamped(self):
+    g = LaneTurnGain()
+    g.set_gains(5.0, 0.2)
+    self.assertEqual((g.gain_left, g.gain_right), (TURN_GAIN_RANGE[1], TURN_GAIN_RANGE[0]))
+    g.set_gains(float('nan'), float('inf'))
+    self.assertEqual((g.gain_left, g.gain_right), (TURN_GAIN, TURN_GAIN_RIGHT))
 
   def test_peak_lateral_accel_reasonable(self):
     # tightest model turn on the route: 0.151 at 5.3 mph -> stays well inside the ISO limits clip_curvature enforces

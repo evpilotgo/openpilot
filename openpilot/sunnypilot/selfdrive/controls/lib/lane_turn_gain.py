@@ -24,8 +24,9 @@ from openpilot.common.realtime import DT_CTRL
 
 TurnDirection = custom.ModelDataV2SP.TurnDirection
 
-TURN_GAIN = 1.3                    # left turns
-TURN_GAIN_RIGHT = 1.5
+TURN_GAIN = 1.3                    # left turns, default for LaneTurnGainLeft
+TURN_GAIN_RIGHT = 1.5              # default for LaneTurnGainRight
+TURN_GAIN_RANGE = (1.0, 1.8)       # user setting is clamped to this; 1.0 = off
 TURN_GAIN_MIN_CURVATURE = 0.02     # 1/m (50 m radius)
 TURN_GAIN_MAX_CURVATURE = 0.14     # 1/m (~7 m radius), the gain never pushes past this (the model alone still can)
 TURN_GAIN_MAX_CURVATURE_RIGHT = 0.16  # 1/m (~6.3 m radius)
@@ -46,8 +47,15 @@ def turn_sign(turn_direction) -> float:
 
 class LaneTurnGain:
   def __init__(self):
+    self.gain_left = TURN_GAIN
+    self.gain_right = TURN_GAIN_RIGHT
     self.blend = 0.0
     self.direction = 0.0  # sign of the turn being blended, held while blending out
+
+  def set_gains(self, left: float, right: float) -> None:
+    lo, hi = TURN_GAIN_RANGE
+    self.gain_left = float(np.clip(left, lo, hi)) if np.isfinite(left) else TURN_GAIN
+    self.gain_right = float(np.clip(right, lo, hi)) if np.isfinite(right) else TURN_GAIN_RIGHT
 
   def reset(self):
     self.blend = 0.0
@@ -67,7 +75,7 @@ class LaneTurnGain:
       return curvature
 
     right = self.direction > 0.0
-    full_gain = TURN_GAIN_RIGHT if right else TURN_GAIN
+    full_gain = self.gain_right if right else self.gain_left
     max_curvature = TURN_GAIN_MAX_CURVATURE_RIGHT if right else TURN_GAIN_MAX_CURVATURE
     gain = 1.0 + (full_gain - 1.0) * self.blend * float(np.interp(v_ego, TURN_GAIN_SPEED_BP, TURN_GAIN_SPEED_V))
     excess = self.direction * curvature - TURN_GAIN_MIN_CURVATURE

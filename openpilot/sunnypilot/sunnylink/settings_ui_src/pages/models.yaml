@@ -32,6 +32,30 @@ sections:
       key: LaneTurnDesire
       equals: true
     - $ref: '#/macros/advanced_only'
+  - key: LaneTurnGainLeft
+    widget: option
+    title: Left Turn Strength
+    description: How much tighter than the driving model to make signalled left turns below about 18 mph. 1.0x is off. Default
+      is 1.3x.
+    min: 1.0
+    max: 1.8
+    step: 0.1
+    enablement:
+    - type: param
+      key: LaneTurnDesire
+      equals: true
+  - key: LaneTurnGainRight
+    widget: option
+    title: Right Turn Strength
+    description: How much tighter than the driving model to make signalled right turns below about 18 mph. 1.0x is off. Default
+      is 1.5x. Higher values cut closer to the inside curb.
+    min: 1.0
+    max: 1.8
+    step: 0.1
+    enablement:
+    - type: param
+      key: LaneTurnDesire
+      equals: true
   - key: LagdToggle
     widget: toggle
     title: Live Learning Steer Delay

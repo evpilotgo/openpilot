@@ -48,7 +48,9 @@ class ModelsLayout(Widget):
     self._initialize_items()
 
     self.clear_cache_item.action_item.set_value(f"{self.calculate_cache_size():.2f} MB")
-    for ctrl, key in [(self.lane_turn_value_control, "LaneTurnValue"), (self.delay_control, "LagdToggleDelay"), (self.camera_offset, "CameraOffset")]:
+    for ctrl, key in [(self.lane_turn_value_control, "LaneTurnValue"), (self.lane_turn_gain_left_control, "LaneTurnGainLeft"),
+                      (self.lane_turn_gain_right_control, "LaneTurnGainRight"), (self.delay_control, "LagdToggleDelay"),
+                      (self.camera_offset, "CameraOffset")]:
       ctrl.action_item.set_value(int(float(ui_state.params.get(key, return_default=True)) * 100))
 
     self._scroller = Scroller(self.items, line_separator=True, spacing=0)
@@ -90,6 +92,19 @@ class ModelsLayout(Widget):
                                                   lambda v: f"{int(round(v / 100 * (CV.MPH_TO_KPH if ui_state.is_metric else 1)))}" +
                                                             f" {'km/h' if ui_state.is_metric else 'mph'}")
 
+    self.lane_turn_gain_left_control = option_item_sp(tr("Left Turn Strength"), "LaneTurnGainLeft", 100, 180,
+                                                      tr("How much tighter than the driving model to make signalled left turns " +
+                                                         "below about 18 mph. 1.0x is off. Default is 1.3x."),
+                                                      10, None, True, "", style.BUTTON_ACTION_WIDTH, None, True,
+                                                      lambda v: f"{v / 100:.1f}x")
+
+    self.lane_turn_gain_right_control = option_item_sp(tr("Right Turn Strength"), "LaneTurnGainRight", 100, 180,
+                                                       tr("How much tighter than the driving model to make signalled right turns " +
+                                                          "below about 18 mph. 1.0x is off. Default is 1.5x. " +
+                                                          "Higher values cut closer to the inside curb."),
+                                                       10, None, True, "", style.BUTTON_ACTION_WIDTH, None, True,
+                                                       lambda v: f"{v / 100:.1f}x")
+
     self.lane_turn_desire_toggle = toggle_item_sp(tr("Use Lane Turn Desires"),
                                                   tr("If you're driving at 20 mph (32 km/h) or below and have your blinker on," +
                                                      " the car will plan a turn in that direction at the nearest drivable path. " +
@@ -108,7 +123,8 @@ class ModelsLayout(Widget):
                                         lambda v: f"{v / 100:.2f} m")
 
     self.items = [self.small_model_item, self.big_model_item, self.cancel_download_item, self.download_item, self.refresh_item, self.clear_cache_item,
-                  self.lane_turn_desire_toggle, self.lane_turn_value_control, self.lagd_toggle, self.delay_control, self.camera_offset]
+                  self.lane_turn_desire_toggle, self.lane_turn_value_control, self.lane_turn_gain_left_control,
+                  self.lane_turn_gain_right_control, self.lagd_toggle, self.delay_control, self.camera_offset]
 
   def _update_lagd_description(self, lagd_toggle: bool):
     desc = tr("Enable this for the car to learn and adapt its steering response time. Disable to use a fixed steering response time. " +
@@ -321,6 +337,8 @@ class ModelsLayout(Widget):
 
     self.lane_turn_desire_toggle.action_item.set_state(turn_desire)
     self.lane_turn_value_control.set_visible(turn_desire and advanced_controls)
+    self.lane_turn_gain_left_control.set_visible(turn_desire)
+    self.lane_turn_gain_right_control.set_visible(turn_desire)
     self.lagd_toggle.action_item.set_state(live_delay)
     self.delay_control.set_visible(not live_delay and advanced_controls)
     new_step = int(round(100 / CV.MPH_TO_KPH)) if ui_state.is_metric else 100
