@@ -1,3 +1,5 @@
+import math
+
 from openpilot.cereal import log, custom
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
@@ -13,12 +15,21 @@ LANE_CHANGE_TIME_MAX = 10.
 LANE_CHANGE_START_TIME = 0.5
 
 # The model only sees a turn desire on its rising edge, and forgets it ~6.5 s later,
-# so a turn signalled early (approaching, or waiting at a light) is dropped before
-# the truck gets there. Re-send it until the turn starts: wheel near centre, and the
-# wheel hasn't passed TURN_STARTED_ANGLE yet in this turn. A pulse partway through
-# a turn reads as a request for another turn.
-TURN_REPULSE_MAX_ANGLE = 20.  # deg
-TURN_STARTED_ANGLE = 45.      # deg, once past this the turn is under way: no more re-pulses until the desire ends
+# so a turn signalled early (approaching, waiting at a light, lining up) is dropped
+# before the truck gets there. Re-send it until the truck has actually turned: wheel
+# near centre, and the heading hasn't changed TURN_STARTED_HEADING toward the signal
+# yet. A pulse once the truck has turned reads as a request for another turn.
+# Lining up before a turn moves the wheel 75-80 deg but the heading only ~5-15 deg.
+# Early in a turn the heading lags the wheel (the pulses that caused phantom turns on
+# route 0000009c fired at 14-29 deg heading but 166-237 deg wheel), so the wheel limit
+# is what keeps pulses out of a turn; the heading latch covers the wheel coming back
+# to centre after the turn with the blinker still on.
+TURN_REPULSE_MAX_ANGLE = 30.                    # deg
+TURN_REPULSE_INTERVAL = 60                      # model frames (3 s), keeps the pulse well under the ~6.5 s forget time
+TURN_STARTED_HEADING = math.radians(30.)        # rad, latched until the turn desire ends
+TURN_STARTED_ANGLE = 150.                       # deg, a wheel this far is a real turn (lining up reaches ~80), also latched
+TURN_HEADING_STEER_RATIO = 15.2                 # kinematic heading estimate (R1), a rough latch only
+TURN_HEADING_WHEELBASE = 3.45                   # m
 
 TURN_DESIRES = {
   TurnDirection.none: log.Desire.none,
@@ -39,6 +50,7 @@ class DesireHelper:
     self.turn_frames = 0
     self.turn_repulse = 98  # set by modeld from the desire history length
     self.turn_started = False
+    self.turn_heading = 0.0  # rad turned toward the signalled side since the turn desire came on
 
   @staticmethod
   def get_lane_change_direction(CS):
@@ -107,10 +119,13 @@ class DesireHelper:
 
     if self.lane_turn_direction != TurnDirection.none:
       self.turn_frames += 1
-      if abs(carstate.steeringAngleDeg) > TURN_STARTED_ANGLE:
+      turn_sign = 1. if self.lane_turn_direction == TurnDirection.turnLeft else -1.  # steering angle + = left
+      yaw_rate = v_ego * math.tan(math.radians(carstate.steeringAngleDeg) / TURN_HEADING_STEER_RATIO) / TURN_HEADING_WHEELBASE
+      self.turn_heading += turn_sign * yaw_rate * DT_MDL
+      if self.turn_heading > TURN_STARTED_HEADING or abs(carstate.steeringAngleDeg) > TURN_STARTED_ANGLE:
         self.turn_started = True
       before_turn = not self.turn_started and abs(carstate.steeringAngleDeg) < TURN_REPULSE_MAX_ANGLE
-      if self.turn_frames >= self.turn_repulse and before_turn:
+      if self.turn_frames >= min(self.turn_repulse, TURN_REPULSE_INTERVAL) and before_turn:
         self.turn_frames = 0
         self.desire = log.Desire.none  # one-frame gap so the next frame is a fresh rising edge
       else:
@@ -118,6 +133,7 @@ class DesireHelper:
     else:
       self.turn_frames = 0
       self.turn_started = False
+      self.turn_heading = 0.0
       self.desire = log.Desire.none
       if self.lane_change_state == LaneChangeState.laneChangeStarting:
         if self.lane_change_direction == LaneChangeDirection.left:
