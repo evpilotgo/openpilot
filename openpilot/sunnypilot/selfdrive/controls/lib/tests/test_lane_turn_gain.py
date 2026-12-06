@@ -1,5 +1,7 @@
 import unittest
 
+from openpilot.cereal import log
+
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_gain import (
   LaneTurnGain, TurnDirection, TURN_GAIN, TURN_GAIN_MIN_CURVATURE, TURN_GAIN_MAX_CURVATURE, TURN_GAIN_SPEED_BP,
 )
@@ -74,6 +76,17 @@ class TestLaneTurnGain(unittest.TestCase):
     self.assertAlmostEqual(out, -TURN_GAIN_MAX_CURVATURE, places=6)
     # the model alone past the cap: untouched
     self.assertEqual(settle(LaneTurnGain(), -0.16, 3.0, LEFT), -0.16)
+
+  def test_enum_read_from_message(self):
+    # controlsd gets the direction from a capnp reader, not a plain int: this is what failed on the first drive
+    for name, k in (('turnLeft', -0.08), ('turnRight', 0.08)):
+      msg = log.Event.new_message()
+      msg.init('modelDataV2SP')
+      msg.modelDataV2SP.laneTurnDirection = name
+      with log.Event.from_bytes(msg.to_bytes()) as ev:
+        direction = ev.modelDataV2SP.laneTurnDirection
+        out = settle(LaneTurnGain(), k, 3.0, direction)
+      self.assertGreater(abs(out), abs(k), name)
 
   def test_peak_lateral_accel_reasonable(self):
     # tightest model turn on the route: 0.151 at 5.3 mph -> stays well inside the ISO limits clip_curvature enforces

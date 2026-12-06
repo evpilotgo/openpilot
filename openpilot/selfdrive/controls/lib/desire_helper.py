@@ -12,12 +12,13 @@ LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
 LANE_CHANGE_TIME_MAX = 10.
 LANE_CHANGE_START_TIME = 0.5
 
-# The model only sees a turn desire on its rising edge, and its desire history is
-# ~5 s long, so a turn signalled while waiting at an intersection is forgotten.
-# Re-send it only while waiting: stopped, wheel near centre. A pulse once the
-# truck is moving or partway through a turn reads as a request for another turn.
-TURN_REPULSE_MAX_SPEED = 1.0  # m/s
+# The model only sees a turn desire on its rising edge, and forgets it ~6.5 s later,
+# so a turn signalled early (approaching, or waiting at a light) is dropped before
+# the truck gets there. Re-send it until the turn starts: wheel near centre, and the
+# wheel hasn't passed TURN_STARTED_ANGLE yet in this turn. A pulse partway through
+# a turn reads as a request for another turn.
 TURN_REPULSE_MAX_ANGLE = 20.  # deg
+TURN_STARTED_ANGLE = 45.      # deg, once past this the turn is under way: no more re-pulses until the desire ends
 
 TURN_DESIRES = {
   TurnDirection.none: log.Desire.none,
@@ -37,6 +38,7 @@ class DesireHelper:
     self.lane_turn_direction = TurnDirection.none
     self.turn_frames = 0
     self.turn_repulse = 98  # set by modeld from the desire history length
+    self.turn_started = False
 
   @staticmethod
   def get_lane_change_direction(CS):
@@ -105,14 +107,17 @@ class DesireHelper:
 
     if self.lane_turn_direction != TurnDirection.none:
       self.turn_frames += 1
-      waiting = v_ego < TURN_REPULSE_MAX_SPEED and abs(carstate.steeringAngleDeg) < TURN_REPULSE_MAX_ANGLE
-      if self.turn_frames >= self.turn_repulse and waiting:
+      if abs(carstate.steeringAngleDeg) > TURN_STARTED_ANGLE:
+        self.turn_started = True
+      before_turn = not self.turn_started and abs(carstate.steeringAngleDeg) < TURN_REPULSE_MAX_ANGLE
+      if self.turn_frames >= self.turn_repulse and before_turn:
         self.turn_frames = 0
         self.desire = log.Desire.none  # one-frame gap so the next frame is a fresh rising edge
       else:
         self.desire = TURN_DESIRES[self.lane_turn_direction]
     else:
       self.turn_frames = 0
+      self.turn_started = False
       self.desire = log.Desire.none
       if self.lane_change_state == LaneChangeState.laneChangeStarting:
         if self.lane_change_direction == LaneChangeDirection.left:

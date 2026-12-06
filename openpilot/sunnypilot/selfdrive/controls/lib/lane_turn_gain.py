@@ -28,7 +28,15 @@ TURN_GAIN_SPEED_BP = [4.5, 8.0]    # m/s, full gain up to ~10 mph, none from ~18
 TURN_GAIN_SPEED_V = [1.0, 0.0]
 TURN_GAIN_BLEND_RATE = 2.0         # blend units per second (0 -> 1 in 0.5 s)
 
-TURN_SIGN = {TurnDirection.turnLeft: -1.0, TurnDirection.turnRight: 1.0}
+
+
+def turn_sign(turn_direction) -> float:
+  # compare with ==: a capnp enum read from a message doesn't hash like the int, so a dict lookup always misses
+  if turn_direction == TurnDirection.turnLeft:
+    return -1.0
+  if turn_direction == TurnDirection.turnRight:
+    return 1.0
+  return 0.0
 
 
 class LaneTurnGain:
@@ -41,7 +49,7 @@ class LaneTurnGain:
     self.direction = 0.0
 
   def update(self, curvature: float, v_ego: float, turn_direction, active: bool) -> float:
-    sign = TURN_SIGN.get(turn_direction, 0.0) if active else 0.0
+    sign = turn_sign(turn_direction) if active else 0.0
     if sign != 0.0 and sign != self.direction:
       # a new turn (or the other direction): start the blend from 0 for it
       self.direction = sign
