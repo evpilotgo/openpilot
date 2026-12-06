@@ -94,13 +94,13 @@ class ModelsLayout(Widget):
 
     self.lane_turn_gain_left_control = option_item_sp(tr("Left Turn Strength"), "LaneTurnGainLeft", 100, 180,
                                                       tr("How much tighter than the driving model to make signalled left turns " +
-                                                         "below about 18 mph. 1.0x is off. Default is 1.3x."),
+                                                         "below about 18 mph. 1.0x is off (default)."),
                                                       10, None, True, "", style.BUTTON_ACTION_WIDTH, None, True,
                                                       lambda v: f"{v / 100:.1f}x")
 
     self.lane_turn_gain_right_control = option_item_sp(tr("Right Turn Strength"), "LaneTurnGainRight", 100, 180,
                                                        tr("How much tighter than the driving model to make signalled right turns " +
-                                                          "below about 18 mph. 1.0x is off. Default is 1.5x. " +
+                                                          "below about 18 mph. 1.0x is off (default). " +
                                                           "Higher values cut closer to the inside curb."),
                                                        10, None, True, "", style.BUTTON_ACTION_WIDTH, None, True,
                                                        lambda v: f"{v / 100:.1f}x")
