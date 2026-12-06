@@ -12,6 +12,13 @@ LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
 LANE_CHANGE_TIME_MAX = 10.
 LANE_CHANGE_START_TIME = 0.5
 
+# The model only sees a turn desire on its rising edge, and its desire history is
+# ~5 s long, so a turn signalled while waiting at an intersection is forgotten.
+# Re-send it only while waiting: stopped, wheel near centre. A pulse once the
+# truck is moving or partway through a turn reads as a request for another turn.
+TURN_REPULSE_MAX_SPEED = 1.0  # m/s
+TURN_REPULSE_MAX_ANGLE = 20.  # deg
+
 TURN_DESIRES = {
   TurnDirection.none: log.Desire.none,
   TurnDirection.turnLeft: log.Desire.turnLeft,
@@ -28,6 +35,8 @@ class DesireHelper:
     self.alc = AutoLaneChangeController(self)
     self.lane_turn_controller = LaneTurnController(self)
     self.lane_turn_direction = TurnDirection.none
+    self.turn_frames = 0
+    self.turn_repulse = 98  # set by modeld from the desire history length
 
   @staticmethod
   def get_lane_change_direction(CS):
@@ -95,8 +104,15 @@ class DesireHelper:
     self.prev_one_blinker = one_blinker and lateral_active
 
     if self.lane_turn_direction != TurnDirection.none:
-      self.desire = TURN_DESIRES[self.lane_turn_direction]
+      self.turn_frames += 1
+      waiting = v_ego < TURN_REPULSE_MAX_SPEED and abs(carstate.steeringAngleDeg) < TURN_REPULSE_MAX_ANGLE
+      if self.turn_frames >= self.turn_repulse and waiting:
+        self.turn_frames = 0
+        self.desire = log.Desire.none  # one-frame gap so the next frame is a fresh rising edge
+      else:
+        self.desire = TURN_DESIRES[self.lane_turn_direction]
     else:
+      self.turn_frames = 0
       self.desire = log.Desire.none
       if self.lane_change_state == LaneChangeState.laneChangeStarting:
         if self.lane_change_direction == LaneChangeDirection.left:
