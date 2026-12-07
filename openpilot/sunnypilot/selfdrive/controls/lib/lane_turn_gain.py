@@ -1,0 +1,85 @@
+"""
+Follow the model's planned path in signalled low-speed turns.
+
+The model's steering request (action) lags its own planned path in turns. On route
+c17ea97dc5472650/0000009e, just before the driver took over a failed right turn, the action was
+0.003-0.025 1/m while the plan 1 s ahead was 0.036-0.076 and its tightest point within 3 s 0.093-0.141
+(driver 0.110-0.163). While a lane turn desire is active, steer to the plan's curvature TURN_PLAN_LEAD
+ahead when it bends further toward the signalled side than the action.
+
+- Only the signalled direction, only plans bending more than TURN_PLAN_MIN_CURVATURE (not lane keeping),
+  never past TURN_PLAN_MAX_CURVATURE, and never loosening the action.
+- Full up to TURN_PLAN_SPEED_BP[0], none from TURN_PLAN_SPEED_BP[1].
+- Blended in and out over ~0.5 s, so the blinker cancelling mid-unwind doesn't step the command.
+- clip_curvature and the car's steering limits (EPAS angle envelope, ISO lateral accel) still apply.
+
+A fixed gain on top (Left/Right Turn Strength, 0798a46..b83f28e) was dropped after route 000000a2:
+with the plan followed, the request already exceeded the EPAS angle envelope at 8-12 mph in every turn.
+
+Curvature sign: positive = right (controls steer from -desired_curvature).
+"""
+import numpy as np
+
+from openpilot.cereal import custom
+from openpilot.common.realtime import DT_CTRL
+
+TurnDirection = custom.ModelDataV2SP.TurnDirection
+
+TURN_BLEND_RATE = 2.0              # blend units per second (0 -> 1 in 0.5 s)
+
+TURN_PLAN_LEAD = 0.7               # s ahead on the model's planned path
+TURN_PLAN_MIN_CURVATURE = 0.02     # 1/m, a plan bending less than this is lane keeping, left alone
+TURN_PLAN_MAX_CURVATURE = 0.18     # 1/m (~5.5 m radius), following the plan never pushes past this
+TURN_PLAN_SPEED_BP = [5.4, 8.0]    # m/s, full up to ~12 mph, none from ~18 mph
+TURN_PLAN_SPEED_V = [1.0, 0.0]
+
+
+def plan_curvature(t, yaw_rate, vel_x, lead: float = TURN_PLAN_LEAD) -> float | None:
+  """Curvature of the model's planned path `lead` seconds ahead (orientationRate.z / velocity.x, same sign
+  as action.desiredCurvature). None if the plan is unusable."""
+  if len(t) < 2 or len(yaw_rate) != len(t) or len(vel_x) != len(t):
+    return None
+  k = float(np.interp(lead, t, yaw_rate)) / max(float(np.interp(lead, t, vel_x)), 1.0)
+  return k if np.isfinite(k) else None
+
+
+def turn_sign(turn_direction) -> float:
+  # compare with ==: a capnp enum read from a message doesn't hash like the int, so a dict lookup always misses
+  if turn_direction == TurnDirection.turnLeft:
+    return -1.0
+  if turn_direction == TurnDirection.turnRight:
+    return 1.0
+  return 0.0
+
+
+class LaneTurnGain:
+  def __init__(self):
+    self.blend = 0.0
+    self.direction = 0.0  # sign of the turn being blended, held while blending out
+
+  def reset(self):
+    self.blend = 0.0
+    self.direction = 0.0
+
+  def update(self, curvature: float, v_ego: float, turn_direction, active: bool, plan_k: float | None = None) -> float:
+    sign = turn_sign(turn_direction) if active else 0.0
+    if sign != 0.0 and sign != self.direction:
+      # a new turn (or the other direction): start the blend from 0 for it
+      self.direction = sign
+      self.blend = 0.0
+    target = 1.0 if sign != 0.0 else 0.0
+    step = TURN_BLEND_RATE * DT_CTRL
+    self.blend = float(np.clip(target, self.blend - step, self.blend + step))
+    if self.blend <= 0.0:
+      self.direction = 0.0
+      return curvature
+
+    # follow the plan: move toward the plan's curvature when it bends further into the turn than the action
+    follow = self.blend * float(np.interp(v_ego, TURN_PLAN_SPEED_BP, TURN_PLAN_SPEED_V))
+    if plan_k is not None and follow > 0.0:
+      s, p = self.direction * curvature, self.direction * plan_k
+      if p > TURN_PLAN_MIN_CURVATURE and p > s:
+        target = min(p, max(s, TURN_PLAN_MAX_CURVATURE))
+        curvature = self.direction * (s + follow * (target - s))
+
+    return curvature

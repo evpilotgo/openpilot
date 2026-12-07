@@ -1,0 +1,94 @@
+import unittest
+
+import numpy as np
+
+from openpilot.cereal import log
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_gain import (
+  LaneTurnGain, TurnDirection, TURN_PLAN_LEAD, TURN_PLAN_MAX_CURVATURE, TURN_PLAN_SPEED_BP, plan_curvature,
+)
+
+LEFT, RIGHT, NONE = TurnDirection.turnLeft, TurnDirection.turnRight, TurnDirection.none
+FULL_BLEND_FRAMES = 60  # > 0.5 s at 100 Hz
+
+
+def settle(g, k, v, direction, active=True, frames=FULL_BLEND_FRAMES, plan_k=None):
+  out = None
+  for _ in range(frames):
+    out = g.update(k, v, direction, active, plan_k)
+  return out
+
+
+class TestLaneTurnPlanFollow(unittest.TestCase):
+  def test_plan_curvature_from_model_plan(self):
+    t = np.linspace(0, 10, 33)
+    vel = np.full(33, 4.0)
+    yaw = np.where(t < 0.5, 0.1, 0.4)  # yaw rate rising ahead
+    self.assertAlmostEqual(plan_curvature(t, yaw, vel), 0.4 / 4.0, places=6)
+    self.assertAlmostEqual(plan_curvature(t, yaw, np.full(33, 0.2)), 0.4, places=6)  # speed floored at 1 m/s
+    self.assertIsNone(plan_curvature([], [], []))
+    self.assertIsNone(plan_curvature(t, yaw[:5], vel))
+
+  def test_follows_plan_into_the_turn(self):
+    # route 0000009e seg 16 before the driver steered: action 0.019, plan ahead 0.076
+    self.assertAlmostEqual(settle(LaneTurnGain(), 0.019, 4.0, RIGHT, plan_k=0.076), 0.076, places=6)
+    self.assertAlmostEqual(settle(LaneTurnGain(), -0.025, 3.5, LEFT, plan_k=-0.072), -0.072, places=6)
+
+  def test_no_plan_no_change(self):
+    # nothing beyond the model's action without a plan: no fixed gain any more
+    self.assertEqual(settle(LaneTurnGain(), 0.08, 3.0, RIGHT), 0.08)
+    self.assertEqual(settle(LaneTurnGain(), -0.08, 3.0, LEFT), -0.08)
+
+  def test_plan_never_loosens(self):
+    # the plan bending less than the action: keep the action
+    self.assertEqual(settle(LaneTurnGain(), 0.09, 4.0, RIGHT, plan_k=0.05), 0.09)
+    # plan bending the other way
+    self.assertEqual(settle(LaneTurnGain(), 0.03, 4.0, RIGHT, plan_k=-0.08), 0.03)
+
+  def test_plan_ignored_for_lane_keeping(self):
+    self.assertEqual(settle(LaneTurnGain(), 0.004, 4.0, RIGHT, plan_k=0.015), 0.004)
+
+  def test_plan_needs_turn_desire(self):
+    self.assertEqual(settle(LaneTurnGain(), 0.02, 4.0, NONE, plan_k=0.1), 0.02)
+    self.assertEqual(settle(LaneTurnGain(), 0.02, 4.0, None, plan_k=0.1), 0.02)  # modelDataV2SP not alive
+    self.assertEqual(settle(LaneTurnGain(), 0.02, 4.0, RIGHT, active=False, plan_k=0.1), 0.02)
+
+  def test_plan_capped(self):
+    self.assertAlmostEqual(settle(LaneTurnGain(), 0.05, 3.0, RIGHT, plan_k=0.3), TURN_PLAN_MAX_CURVATURE, places=6)
+    # the action alone past the cap is left alone
+    self.assertEqual(settle(LaneTurnGain(), 0.19, 3.0, RIGHT, plan_k=0.3), 0.19)
+
+  def test_plan_speed_window(self):
+    full = settle(LaneTurnGain(), 0.02, TURN_PLAN_SPEED_BP[0], RIGHT, plan_k=0.1)
+    mid = settle(LaneTurnGain(), 0.02, sum(TURN_PLAN_SPEED_BP) / 2, RIGHT, plan_k=0.1)
+    off = settle(LaneTurnGain(), 0.02, TURN_PLAN_SPEED_BP[1] + 0.5, RIGHT, plan_k=0.1)
+    self.assertAlmostEqual(full, 0.1, places=6)  # full strength up to ~12 mph
+    self.assertLess(mid, full)
+    self.assertGreater(mid, 0.02)
+    self.assertEqual(off, 0.02)
+
+  def test_plan_blends_in_and_out(self):
+    g = LaneTurnGain()
+    outs = [g.update(0.02, 4.0, RIGHT, True, 0.1) for _ in range(FULL_BLEND_FRAMES)]
+    steps = [abs(b - a) for a, b in zip(outs, outs[1:], strict=False)]
+    self.assertLess(max(steps), 0.002)  # no step in the command
+    first_off = g.update(0.02, 4.0, NONE, True, 0.1)
+    self.assertLess(abs(first_off - outs[-1]), 0.002)  # no jump when the turn desire ends
+    self.assertEqual(settle(g, 0.02, 4.0, NONE, plan_k=0.1), 0.02)
+
+  def test_enum_read_from_message(self):
+    # controlsd gets the direction from a capnp reader, not a plain int: a dict lookup on it missed once
+    for name, k, p in (('turnLeft', -0.03, -0.08), ('turnRight', 0.03, 0.08)):
+      msg = log.Event.new_message()
+      msg.init('modelDataV2SP')
+      msg.modelDataV2SP.laneTurnDirection = name
+      with log.Event.from_bytes(msg.to_bytes()) as ev:
+        direction = ev.modelDataV2SP.laneTurnDirection
+        out = settle(LaneTurnGain(), k, 3.0, direction, plan_k=p)
+      self.assertAlmostEqual(out, p, places=6, msg=name)
+
+  def test_plan_lead_reasonable(self):
+    self.assertTrue(0.3 <= TURN_PLAN_LEAD <= 1.0)
+
+
+if __name__ == "__main__":
+  unittest.main()

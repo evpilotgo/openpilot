@@ -72,8 +72,9 @@ class TestLaneTurnDesire(OpenpilotTestCase):
 
 class DummyCarState:
   def __init__(self, vEgo=0, leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False,
-               steeringPressed=False, steeringTorque=0, brakePressed=False):
+               steeringPressed=False, steeringTorque=0, brakePressed=False, steeringAngleDeg=0.):
     self.vEgo = vEgo
+    self.steeringAngleDeg = steeringAngleDeg  # the turn re-pulse reads it
     self.leftBlinker = leftBlinker
     self.rightBlinker = rightBlinker
     self.leftBlindspot = leftBlindspot
