@@ -92,8 +92,6 @@ class Controls(ControlsExt):
       self.calibrated_pose = self.pose_calibrator.build_calibrated_pose(device_motion)
 
   def update_params_1hz(self):
-    self.lane_turn_gain.set_gains(float(self.params.get("LaneTurnGainLeft", return_default=True)),
-                                  float(self.params.get("LaneTurnGainRight", return_default=True)))
     self.lane_guard_enabled = self.params.get_bool("LaneGuardEnabled")
     self.left_hand_traffic = self.params.get_bool("IsRhdDetected")  # a right-hand drive car most likely drives on the left
     if self.CP.brand == 'rivian':
