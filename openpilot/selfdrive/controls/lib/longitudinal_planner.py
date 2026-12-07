@@ -155,7 +155,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     longitudinalPlan.fcw = self.fcw
 
     longitudinalPlan.aTarget = float(self.output_a_target)
-    longitudinalPlan.accelBoost = float(self.accel_boost_total)
+    longitudinalPlan.deprecated.accelBoost = float(self.accel_boost_total)  # same field @40 as before; upstream moved it into `deprecated`
     longitudinalPlan.shouldStop = bool(self.output_should_stop)
     longitudinalPlan.allowBrake = True
 
