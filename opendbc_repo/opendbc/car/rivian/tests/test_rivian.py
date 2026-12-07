@@ -4,7 +4,7 @@ import unittest
 from opendbc.car import Bus, structs
 from opendbc.car.rivian.fingerprints import FW_VERSIONS
 from opendbc.car.rivian.interface import CarInterface
-from opendbc.car.rivian.values import CAR, FW_QUERY_CONFIG, R1S_WHEELBASE, WMI, ModelLine, ModelYear, match_fw_to_car_fuzzy, \
+from opendbc.car.rivian.values import CAR, R1S_WHEELBASE, WMI, ModelLine, ModelYear, match_fw_to_car_fuzzy, \
                                        set_model_line_specs
 
 GearShifter = structs.CarState.GearShifter

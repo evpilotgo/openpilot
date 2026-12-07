@@ -8,7 +8,6 @@ from opendbc.car.rivian.values import CarControllerParams, RivianSafetyFlags
 from opendbc.car.structs import CarParams
 from opendbc.car.vehicle_model import VehicleModel
 import opendbc.safety.tests.common as common
-from opendbc.safety.tests.libsafety import libsafety_py
 from opendbc.sunnypilot.car.rivian.values import RivianSafetyFlagsSP
 class TestRivianSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, common.DriverTorqueSteeringSafetyTest,
                            common.LongitudinalAccelSafetyTest):
@@ -47,17 +46,13 @@ class TestRivianSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest,
   ENHANCED_MADS = False  # "Use enhanced Rivian MADS": the stalk is the panda MADS button
   cnt_stalk = 0
 
-  def _set_param_sp(self):  # rivian_init reads it, init_tests clears it
-    libsafety_py.libsafety.set_current_safety_param_sp(RivianSafetyFlagsSP.ENHANCED_MADS if self.ENHANCED_MADS else 0)
+  @property
+  def _safety_param_sp(self):  # the base setUp and _reset_safety_hooks set it before rivian_init reads it
+    return RivianSafetyFlagsSP.ENHANCED_MADS if self.ENHANCED_MADS else 0
 
   def setUp(self):
     self.VM = VehicleModel(get_safety_CP())
-    self._set_param_sp()
     super().setUp()
-
-  def _reset_safety_hooks(self):
-    self._set_param_sp()
-    super()._reset_safety_hooks()
 
   def _get_steer_cmd_angle_max(self, speed):
     return get_max_angle_vm(max(speed, 1), self.VM, CarControllerParams)

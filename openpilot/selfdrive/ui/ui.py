@@ -30,6 +30,8 @@ def set_core_affinity(cores: set[int]):
 def main():
   cores = {5, }
   config_realtime_process(0, Priority.CTRL_LOW - 1)
+  # a thread waiting for the GIL takes it from the one holding it after this long
+  sys.setswitchinterval(0.001)
 
   gui_app.init_window("UI")
   if BIG_UI:

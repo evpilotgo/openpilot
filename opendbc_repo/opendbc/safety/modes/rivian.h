@@ -226,7 +226,7 @@ static safety_config rivian_init(uint16_t param) {
   #endif
 
   const uint16_t RIVIAN_PARAM_SP_ENHANCED_MADS = 1U;
-  if (!GET_FLAG(safety.current_safety_param_sp, RIVIAN_PARAM_SP_ENHANCED_MADS)) {
+  if (!GET_FLAG(safety_setup.current_safety_param_sp, RIVIAN_PARAM_SP_ENHANCED_MADS)) {
     ret.rx_checks_len -= 1;  // no stalk check
   }
   return ret;

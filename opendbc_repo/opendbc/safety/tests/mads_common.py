@@ -449,11 +449,11 @@ class MadsSafetyTestBase(unittest.TestCase):
     self.safety.set_controls_allowed_lateral(True)
     self.safety.set_heartbeat_engaged_mads(False)
     for _ in range(3):
-      self.safety.mads_heartbeat_engaged_check()
+      self.safety.mads_heartbeat_check()
     self.assertFalse(self.safety.get_controls_allowed_lateral())
 
     self.safety.set_controls_allowed_lateral(True)
-    self.safety.mads_heartbeat_engaged_check()
+    self.safety.mads_heartbeat_check()
     self.assertTrue(self.safety.get_controls_allowed_lateral())
 
   def test_heartbeat_engaged_mads_reengage_before_mismatch_exit(self):
@@ -466,10 +466,10 @@ class MadsSafetyTestBase(unittest.TestCase):
 
     self.safety.set_heartbeat_engaged_mads(False)
     for _ in range(2):
-      self.safety.mads_heartbeat_engaged_check()
+      self.safety.mads_heartbeat_check()
     self.safety.set_mads_button_press(1)
     self._rx(self._speed_msg(0))
-    self.safety.mads_heartbeat_engaged_check()
+    self.safety.mads_heartbeat_check()
     self.assertTrue(self.safety.get_controls_allowed_lateral())
 
   def test_heartbeat_engaged_mads_reset_on_request(self):
