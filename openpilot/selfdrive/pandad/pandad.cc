@@ -117,7 +117,6 @@ void can_send_thread(Panda *panda, bool fake_send) {
       }
       last_sendcan_ns = now;
 
-      LOGT("sending sendcan to panda: %s", (panda->hw_serial()).c_str());
       if (!keepalive) {
         panda->can_send(event.getSendcan());
       } else {
@@ -131,7 +130,6 @@ void can_send_thread(Panda *panda, bool fake_send) {
         send_frames(panda, frames);
         if (const int filled = keepalive->on_message(now)) LOGE("rivian sendcan keepalive filled %d frames", filled);
       }
-      LOGT("sendcan sent to panda: %s", (panda->hw_serial()).c_str());
     } else {
       LOGE("sendcan too old to send: %" PRIu64 ", %" PRIu64, nanos_since_boot(), event.getLogMonoTime());
     }
