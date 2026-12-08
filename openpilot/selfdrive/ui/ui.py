@@ -29,7 +29,13 @@ def set_core_affinity(cores: set[int]):
 
 def main():
   cores = {5, }
+  # EVPilot: stay below the control processes (upstream: CTRL_HIGH + SCHED_FIFO). Rivian EPAS/ACM fault on ~100 ms control stalls
   config_realtime_process(0, Priority.CTRL_LOW - 1)
+  if COMMA_HARDWARE:
+    try:
+      set_core_affinity(cores)
+    except OSError:  # offline in power save, the render loop moves us once it's back
+      pass
   # a thread waiting for the GIL takes it from the one holding it after this long
   sys.setswitchinterval(0.001)
 
