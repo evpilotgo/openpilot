@@ -20,11 +20,12 @@ def settle(g, k, v, direction, active=True, frames=FULL_BLEND_FRAMES, plan_k=Non
 
 class TestLaneTurnPlanFollow(unittest.TestCase):
   def test_plan_curvature_from_model_plan(self):
-    t = np.linspace(0, 10, 33)
-    vel = np.full(33, 4.0)
-    yaw = np.where(t < 0.5, 0.1, 0.4)  # yaw rate rising ahead
+    t = np.linspace(0, 10, 1001)  # 10 ms steps
+    vel = np.full(1001, 4.0)
+    yaw = np.where(t < TURN_PLAN_LEAD - 0.1, 0.1, 0.4)  # yaw rate rising before the lead point
     self.assertAlmostEqual(plan_curvature(t, yaw, vel), 0.4 / 4.0, places=6)
-    self.assertAlmostEqual(plan_curvature(t, yaw, np.full(33, 0.2)), 0.4, places=6)  # speed floored at 1 m/s
+    self.assertAlmostEqual(plan_curvature(t, yaw, vel, lead=0.05), 0.1 / 4.0, places=6)  # read nearer: not yet turning
+    self.assertAlmostEqual(plan_curvature(t, yaw, np.full(1001, 0.2)), 0.4, places=6)  # speed floored at 1 m/s
     self.assertIsNone(plan_curvature([], [], []))
     self.assertIsNone(plan_curvature(t, yaw[:5], vel))
 
