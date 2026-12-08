@@ -30,6 +30,11 @@ TURN_STARTED_HEADING = math.radians(30.)        # rad, latched until the turn de
 TURN_STARTED_ANGLE = 150.                       # deg, a wheel this far is a real turn (lining up reaches ~80), also latched
 TURN_HEADING_STEER_RATIO = 15.2                 # kinematic heading estimate (R1), a rough latch only
 TURN_HEADING_WHEELBASE = 3.45                   # m
+# After a completed turn (started latch tripped, then the blinker went off), a blinker
+# that comes back on within TURN_COOLDOWN gets no turn desire for that whole blinker
+# episode: route 2e5e/00000057 488.5 s, blinker back on 1.5 s after a right turn sent
+# the truck toward the next side street. Lane changes are unaffected.
+TURN_COOLDOWN = 5.                              # s
 
 TURN_DESIRES = {
   TurnDirection.none: log.Desire.none,
@@ -51,6 +56,9 @@ class DesireHelper:
     self.turn_repulse = 98  # set by modeld from the desire history length
     self.turn_started = False
     self.turn_heading = 0.0  # rad turned toward the signalled side since the turn desire came on
+    self.turn_cooldown = 0.0  # s left in which a new blinker gets no turn desire
+    self.turn_suppressed = False  # this blinker episode came on during the cooldown
+    self.prev_turn_signalled = False
 
   @staticmethod
   def get_lane_change_direction(CS):
@@ -67,6 +75,15 @@ class DesireHelper:
     self.lane_turn_controller.update_lane_turn(blindspot_left=carstate.leftBlindspot, blindspot_right=carstate.rightBlindspot,
                                                left_blinker=carstate.leftBlinker, right_blinker=carstate.rightBlinker, v_ego=v_ego)
     self.lane_turn_direction = self.lane_turn_controller.get_turn_direction()
+    self.turn_cooldown = max(0., self.turn_cooldown - DT_MDL)
+    turn_signalled = self.lane_turn_direction != TurnDirection.none
+    if not turn_signalled:
+      self.turn_suppressed = False
+    elif not self.prev_turn_signalled and self.turn_cooldown > 0.:
+      self.turn_suppressed = True
+    self.prev_turn_signalled = turn_signalled
+    if self.turn_suppressed:
+      self.lane_turn_direction = TurnDirection.none
 
     if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or self.alc.lane_change_set_timer == AutoLaneChangeMode.OFF:
       self.lane_change_state = LaneChangeState.off
@@ -131,6 +148,8 @@ class DesireHelper:
       else:
         self.desire = TURN_DESIRES[self.lane_turn_direction]
     else:
+      if self.turn_started:
+        self.turn_cooldown = TURN_COOLDOWN
       self.turn_frames = 0
       self.turn_started = False
       self.turn_heading = 0.0
