@@ -5,6 +5,7 @@ import numpy as np
 from openpilot.cereal import log
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_gain import (
   LaneTurnGain, TurnDirection, TURN_PLAN_LEAD, TURN_PLAN_MAX_CURVATURE, TURN_PLAN_SPEED_BP, plan_curvature,
+  TURN_RIGHT_MAX_RATIO, TURN_RIGHT_MIN_CAP,
 )
 
 LEFT, RIGHT, NONE = TurnDirection.turnLeft, TurnDirection.turnRight, TurnDirection.none
@@ -54,14 +55,16 @@ class TestLaneTurnPlanFollow(unittest.TestCase):
     self.assertEqual(settle(LaneTurnGain(), 0.02, 4.0, RIGHT, active=False, plan_k=0.1), 0.02)
 
   def test_plan_capped(self):
-    self.assertAlmostEqual(settle(LaneTurnGain(), 0.05, 3.0, RIGHT, plan_k=0.3), TURN_PLAN_MAX_CURVATURE, places=6)
+    # left: right turns have their own, tighter cap (test_right_turn_capped_relative_to_action)
+    self.assertAlmostEqual(settle(LaneTurnGain(), -0.05, 3.0, LEFT, plan_k=-0.3), -TURN_PLAN_MAX_CURVATURE, places=6)
     # the action alone past the cap is left alone
     self.assertEqual(settle(LaneTurnGain(), 0.19, 3.0, RIGHT, plan_k=0.3), 0.19)
+    self.assertEqual(settle(LaneTurnGain(), -0.19, 3.0, LEFT, plan_k=-0.3), -0.19)
 
   def test_plan_speed_window(self):
-    full = settle(LaneTurnGain(), 0.02, TURN_PLAN_SPEED_BP[0], RIGHT, plan_k=0.1)
-    mid = settle(LaneTurnGain(), 0.02, sum(TURN_PLAN_SPEED_BP) / 2, RIGHT, plan_k=0.1)
-    off = settle(LaneTurnGain(), 0.02, TURN_PLAN_SPEED_BP[1] + 0.5, RIGHT, plan_k=0.1)
+    full = -settle(LaneTurnGain(), -0.02, TURN_PLAN_SPEED_BP[0], LEFT, plan_k=-0.1)
+    mid = -settle(LaneTurnGain(), -0.02, sum(TURN_PLAN_SPEED_BP) / 2, LEFT, plan_k=-0.1)
+    off = -settle(LaneTurnGain(), -0.02, TURN_PLAN_SPEED_BP[1] + 0.5, LEFT, plan_k=-0.1)
     self.assertAlmostEqual(full, 0.1, places=6)  # full strength up to ~12 mph
     self.assertLess(mid, full)
     self.assertGreater(mid, 0.02)
@@ -89,6 +92,26 @@ class TestLaneTurnPlanFollow(unittest.TestCase):
 
   def test_plan_lead_reasonable(self):
     self.assertTrue(0.3 <= TURN_PLAN_LEAD <= 1.0)
+
+  def test_plan_noise_smoothed(self):
+    # route 000000b3: the plan jumps frame to frame; the command must not follow every jump
+    rng = np.random.default_rng(0)
+    g = LaneTurnGain()
+    outs = [g.update(-0.05, 3.0, LEFT, True, -0.10 + rng.normal(0, 0.01)) for _ in range(500)]
+    tail = np.array(outs[200:])
+    self.assertAlmostEqual(float(tail.mean()), -0.10, delta=0.005)
+    self.assertLess(float(np.std(np.diff(tail))), 0.002)
+
+  def test_right_turn_capped_relative_to_action(self):
+    # route 000000b3 468 s: action 0.071, plan ~0.14 -> clipped the curb; capped at 1.3x
+    out = settle(LaneTurnGain(), 0.071, 3.5, RIGHT, frames=300, plan_k=0.14)
+    self.assertAlmostEqual(out, TURN_RIGHT_MAX_RATIO * 0.071, places=4)
+    # a lagging action can still turn in up to the floor
+    out = settle(LaneTurnGain(), 0.019, 3.5, RIGHT, frames=300, plan_k=0.14)
+    self.assertAlmostEqual(out, TURN_RIGHT_MIN_CAP, places=4)
+    # left turns keep the full plan
+    out = settle(LaneTurnGain(), -0.071, 3.5, LEFT, frames=300, plan_k=-0.14)
+    self.assertAlmostEqual(out, -0.14, places=4)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,9 @@ ahead when it bends further toward the signalled side than the action.
   never past TURN_PLAN_MAX_CURVATURE, and never loosening the action.
 - Full up to TURN_PLAN_SPEED_BP[0], none from TURN_PLAN_SPEED_BP[1].
 - Blended in and out over ~0.5 s, so the blinker cancelling mid-unwind doesn't step the command.
+- The plan curvature is low-passed (TURN_PLAN_SMOOTH_TAU): read raw it jumps frame to frame and the wheel wobbles.
+- Right turns are capped at TURN_RIGHT_MAX_RATIO x the action (not below TURN_RIGHT_MIN_CAP): on route 000000b3
+  right turns ran 1.5-1.9x the model and clipped the curb (rear wheels track inside); left turns keep the full plan.
 - clip_curvature and the car's steering limits (EPAS angle envelope, ISO lateral accel) still apply.
 
 A fixed gain on top (Left/Right Turn Strength, 0798a46..b83f28e) was dropped after route 000000a2:
@@ -32,6 +35,9 @@ TURN_PLAN_MIN_CURVATURE = 0.02     # 1/m, a plan bending less than this is lane 
 TURN_PLAN_MAX_CURVATURE = 0.18     # 1/m (~5.5 m radius), following the plan never pushes past this
 TURN_PLAN_SPEED_BP = [5.4, 8.0]    # m/s, full up to ~12 mph, none from ~18 mph
 TURN_PLAN_SPEED_V = [1.0, 0.0]
+TURN_PLAN_SMOOTH_TAU = 0.3         # s, low-pass on the plan curvature (route 000000b3: raw plan jitter ~3x the action, wobbly wheel)
+TURN_RIGHT_MAX_RATIO = 1.3         # right turns: follow the plan to at most 1.3x the action's curvature...
+TURN_RIGHT_MIN_CAP = 0.08          # 1/m ...but always allow up to this, so a lagging action can still turn in
 
 
 def plan_curvature(t, yaw_rate, vel_x, lead: float = TURN_PLAN_LEAD) -> float | None:
@@ -56,12 +62,24 @@ class LaneTurnGain:
   def __init__(self):
     self.blend = 0.0
     self.direction = 0.0  # sign of the turn being blended, held while blending out
+    self.plan_k = None    # low-passed plan curvature
 
   def reset(self):
     self.blend = 0.0
     self.direction = 0.0
+    self.plan_k = None
+
+  def _smooth_plan(self, plan_k: float | None) -> float | None:
+    if plan_k is None:
+      return self.plan_k
+    if self.plan_k is None:
+      self.plan_k = plan_k
+    else:
+      self.plan_k += DT_CTRL / (TURN_PLAN_SMOOTH_TAU + DT_CTRL) * (plan_k - self.plan_k)
+    return self.plan_k
 
   def update(self, curvature: float, v_ego: float, turn_direction, active: bool, plan_k: float | None = None) -> float:
+    plan_k = self._smooth_plan(plan_k)
     sign = turn_sign(turn_direction) if active else 0.0
     if sign != 0.0 and sign != self.direction:
       # a new turn (or the other direction): start the blend from 0 for it
@@ -80,6 +98,8 @@ class LaneTurnGain:
       s, p = self.direction * curvature, self.direction * plan_k
       if p > TURN_PLAN_MIN_CURVATURE and p > s:
         target = min(p, max(s, TURN_PLAN_MAX_CURVATURE))
+        if self.direction > 0.0:
+          target = min(target, max(s, TURN_RIGHT_MAX_RATIO * s, TURN_RIGHT_MIN_CAP))
         curvature = self.direction * (s + follow * (target - s))
 
     return curvature
