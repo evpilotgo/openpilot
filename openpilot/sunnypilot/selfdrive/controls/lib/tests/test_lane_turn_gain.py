@@ -1,3 +1,4 @@
+import itertools
 import unittest
 
 import numpy as np
@@ -73,7 +74,7 @@ class TestLaneTurnPlanFollow(unittest.TestCase):
   def test_plan_blends_in_and_out(self):
     g = LaneTurnGain()
     outs = [g.update(0.02, 4.0, RIGHT, True, 0.1) for _ in range(FULL_BLEND_FRAMES)]
-    steps = [abs(b - a) for a, b in zip(outs, outs[1:], strict=False)]
+    steps = [abs(b - a) for a, b in itertools.pairwise(outs)]
     self.assertLess(max(steps), 0.002)  # no step in the command
     first_off = g.update(0.02, 4.0, NONE, True, 0.1)
     self.assertLess(abs(first_off - outs[-1]), 0.002)  # no jump when the turn desire ends
