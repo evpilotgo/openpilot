@@ -5,7 +5,7 @@ import numpy as np
 from openpilot.cereal import log
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_gain import (
   LaneTurnGain, TurnDirection, TURN_PLAN_LEAD, TURN_PLAN_MAX_CURVATURE, TURN_PLAN_SPEED_BP, plan_curvature,
-  TURN_RIGHT_MAX_RATIO, TURN_RIGHT_MIN_CAP,
+  TURN_RIGHT_MAX_RATIO, TURN_RIGHT_MIN_CAP, TURN_EXIT_RATE,
 )
 
 LEFT, RIGHT, NONE = TurnDirection.turnLeft, TurnDirection.turnRight, TurnDirection.none
@@ -112,6 +112,32 @@ class TestLaneTurnPlanFollow(unittest.TestCase):
     # left turns keep the full plan
     out = settle(LaneTurnGain(), -0.071, 3.5, LEFT, frames=300, plan_k=-0.14)
     self.assertAlmostEqual(out, -0.14, places=4)
+
+
+  def test_exit_follows_action_unwind(self):
+    # route 000000b4: action unwinds 0.10 -> 0 after the turn while the smoothed plan stays at ~0.13;
+    # the command must come back with the action, not hold at TURN_RIGHT_MIN_CAP
+    for direction, k in ((RIGHT, 1.0), (LEFT, -1.0)):
+      g = LaneTurnGain()
+      for _ in range(200):
+        g.update(k * 0.10, 3.5, direction, True, k * 0.13)
+      outs = []
+      for i in range(200):
+        a = k * max(0.10 - 0.0006 * i, 0.0)
+        outs.append(g.update(a, 3.5, direction, True, k * 0.13))
+      # well into the unwind (action 0.04) the command is the action
+      self.assertAlmostEqual(outs[100], k * 0.04, places=4)
+      self.assertAlmostEqual(outs[-1], 0.0, places=4)
+
+  def test_exit_does_not_touch_turn_in(self):
+    # the action rising with the plan ahead of it is still followed
+    g = LaneTurnGain()
+    out = 0.0
+    for i in range(150):
+      out = g.update(0.02 + 0.0004 * i, 3.5, RIGHT, True, 0.12)
+    self.assertGreater(out, 0.02 + 0.0004 * 149 + 0.005)
+    self.assertEqual(g.exit, 0.0)
+    self.assertGreater(TURN_EXIT_RATE, 0.0)
 
 
 if __name__ == "__main__":
