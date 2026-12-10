@@ -134,6 +134,7 @@ class CarState(CarStateBase, CarStateExt):
     self.hands_on_level = int(cp.vl["EPAS_SystemStatus"]["EPAS_HandsOnLevel"])
 
     CarStateExt.update(self, ret, can_parsers)
+    ret_sp.speedLimit = CarStateExt.update_speed_limit(self, ret, cp_adas)
 
     return ret, ret_sp
 
@@ -141,7 +142,8 @@ class CarState(CarStateBase, CarStateExt):
   def get_can_parsers(CP, CP_SP):
     return {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], 0),
-      Bus.adas: CANParser(DBC[CP.carFingerprint][Bus.pt], [], 1),
+      # ACM_tsrCmd (sign recognition) is optional: not every truck/firmware sends it, so it can't fail canValid
+      Bus.adas: CANParser(DBC[CP.carFingerprint][Bus.pt], [("ACM_tsrCmd", float('nan'))], 1),
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [], 2),
       **CarStateExt.get_parser(CP, CP_SP),
     }

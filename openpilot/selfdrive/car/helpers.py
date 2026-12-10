@@ -68,4 +68,7 @@ def convert_carControlSP(struct: capnp.lib.capnp._DynamicStructReader) -> struct
     **remove_deprecated(struct_dict.get('intelligentCruiseButtonManagement', {}))
   )
 
+  # EVPilot: not in carControlSP, card fills it from longitudinalPlanSP.speedLimit.follow
+  struct_dataclass.setSpeedRequest = structs.CarControlSP.SetSpeedRequest()
+
   return struct_dataclass
