@@ -264,6 +264,20 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
   struct SpeedLimit {
     resolver @0 :Resolver;
     assist @1 :Assist;
+    follow @2 :Follow;  # EVPilot (Rivian): move the set speed to the limit unless the driver denies it
+
+    struct Follow {
+      state @0 :FollowState;
+      target @1 :Float32;   # m/s, the set speed a pending or applied change goes to
+      keep @2 :Float32;     # m/s, the set speed a deny keeps
+      counter @3 :UInt32;   # +1 for every applied change; the car sets its set speed to target when it changes
+    }
+
+    enum FollowState {
+      off @0;
+      idle @1;
+      pending @2;   # chimed, applies after the deny window unless the set speed is changed
+    }
 
     struct Resolver {
       speedLimit @0 :Float32;
@@ -363,6 +377,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     belowMadsMinEngageSpeed @26;
     jetlinkLost @27;
     accTurnedOffByCar @28;  # Rivian: the stock ACM left ACC on its own while openpilot was engaged
+    speedLimitFollowPending @29;  # Rivian: set speed moves to the new speed limit in 5 s unless the driver changes it
   }
 }
 

@@ -911,9 +911,19 @@
                         {
                           "type": "not",
                           "condition": {
-                            "type": "capability",
-                            "field": "brand",
-                            "equals": "rivian"
+                            "type": "all",
+                            "conditions": [
+                              {
+                                "type": "capability",
+                                "field": "brand",
+                                "equals": "rivian"
+                              },
+                              {
+                                "type": "capability",
+                                "field": "has_longitudinal_control",
+                                "equals": false
+                              }
+                            ]
                           }
                         },
                         {

@@ -32,9 +32,18 @@ class CarController(CarControllerBase, MadsCarController):
     self.acm_watch_frames = 0
     self.acm_not_ready = self.acm_low_speed = False
     self.erc = ExternalController()
+    self.set_speed_counter = 0
+    self.set_speed_request = (0., 0)  # (m/s, counter), set by card
 
   def update(self, CC, CC_SP, CS, now_nanos):
     MadsCarController.update_mads(self, CC, CC_SP, CS)
+    # EVPilot: a speed limit change the driver didn't deny moves the set speed (openpilot long keeps it in CarStateExt).
+    # card sets set_speed_request from longitudinalPlanSP.speedLimit.follow
+    speed, counter = self.set_speed_request
+    if counter != self.set_speed_counter:
+      self.set_speed_counter = counter
+      if self.CP.openpilotLongitudinalControl:
+        CS.apply_set_speed(speed, CS.out.cruiseState.enabled)
     actuators = CC.actuators
     can_sends = []
 
