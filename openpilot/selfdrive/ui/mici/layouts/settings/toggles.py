@@ -25,6 +25,9 @@ class TogglesLayoutMici(NavScroller):
     ldw_toggle = BigParamControl("lane departure warnings", "IsLdwEnabled",
                                  description="Warn when you drift across a detected lane line.\n" +
                                              "Only above 31 mph (50 km/h), with no turn signal.")
+    always_show_set_speed_toggle = BigParamControl("always show set speed", "AlwaysShowSetSpeed",
+                                                   description="Keep a small set speed in the top corner while engaged,\n" +
+                                                               "instead of hiding it a few seconds after a change.")
     always_on_dm_toggle = BigParamControl("always-on driver monitor", "AlwaysOnDM", description="Monitor the driver even when sunnypilot is not engaged.")
     record_front = BigParamControl("record & upload cabin camera", "RecordFront",
                                    description_icon=gui_app.texture("icons_mici/settings/device/cameras.png", 64, 64),
@@ -42,6 +45,7 @@ class TogglesLayoutMici(NavScroller):
       self._personality_toggle,
       self._initial_cruise_speed,
       is_metric_toggle,
+      always_show_set_speed_toggle,
       ldw_toggle,
       always_on_dm_toggle,
       record_front,
@@ -53,6 +57,7 @@ class TogglesLayoutMici(NavScroller):
     self._refresh_toggles = (
       ("IsMetric", is_metric_toggle),
       ("IsLdwEnabled", ldw_toggle),
+      ("AlwaysShowSetSpeed", always_show_set_speed_toggle),
       ("AlwaysOnDM", always_on_dm_toggle),
       ("RecordFront", record_front),
       ("RecordAudio", record_mic),

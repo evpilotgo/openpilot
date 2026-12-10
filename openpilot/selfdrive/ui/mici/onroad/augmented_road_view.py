@@ -41,6 +41,7 @@ WIDE_CAM_MAX_SPEED = 5.0  # m/s (11 mph)
 ROAD_CAM_MIN_SPEED = 10.0  # m/s (22 mph)
 
 CAM_Y_OFFSET = 20
+LEFT_COLUMN_WIDTH = 92  # face and lead icons, drawn over the left of the camera view
 
 
 class BookmarkIcon(Widget):
@@ -261,6 +262,8 @@ class AugmentedRoadView(CameraView):
     self._hud_renderer.set_can_draw_top_icons(alert_to_render is None)
     self._hud_renderer.set_wheel_critical_icon(alert_to_render is not None and not not_animating_out and
                                                alert_to_render.visual_alert == car.CarControl.HUDControl.VisualAlert.steerRequired)
+    # the face and lead icons live in the left column of the camera view, keep the chip right of them
+    self._hud_renderer.set_chip_inset(LEFT_COLUMN_WIDTH)
     self._alert_renderer.render(self._content_rect)
     self._hud_renderer.render(self._content_rect)
 

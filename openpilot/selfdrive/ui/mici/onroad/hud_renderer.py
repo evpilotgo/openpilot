@@ -17,6 +17,15 @@ EventName = log.OnroadEvent.EventName
 SET_SPEED_NA = 255
 KM_TO_MILE = 0.621371
 CRUISE_DISABLED_CHAR = '–'
+# EVPilot "always show set speed": after the big MAX fades, a compact chip stays in the top left of the camera
+CHIP_NUMBER_SIZE = 30
+CHIP_LABEL_SIZE = 11
+CHIP_MARGIN = 8
+CHIP_PAD_X = 9
+CHIP_PAD_TOP = 4
+CHIP_PAD_BOTTOM = 5
+CHIP_GAP = 2
+CHIP_BG = rl.Color(0, 0, 0, 115)
 
 SET_SPEED_PERSISTENCE = 2.5  # seconds
 
@@ -133,6 +142,8 @@ class HudRenderer(Widget):
 
     self._set_speed_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._chestnut_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
+    self._chip_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
+    self._chip_inset = 0.0  # px from the camera's left edge to keep clear (the icon column with navigation)
 
   def set_wheel_critical_icon(self, critical: bool):
     """Set the wheel icon to critical or normal state."""
@@ -141,6 +152,10 @@ class HudRenderer(Widget):
   def set_can_draw_top_icons(self, can_draw_top_icons: bool):
     """Set whether to draw the top part of the HUD."""
     self._can_draw_top_icons = can_draw_top_icons
+
+  def set_chip_inset(self, inset: float):
+    """Keep the set speed chip clear of this many px at the camera's left edge (the icon column with navigation)."""
+    self._chip_inset = inset
 
   def drawing_top_icons(self) -> bool:
     # whether we're drawing any top icons currently
@@ -185,6 +200,7 @@ class HudRenderer(Widget):
 
     if self.is_cruise_set:
       self._draw_set_speed(rect)
+    self._draw_set_speed_chip(rect)
 
     self._draw_model_source(rect)
 
@@ -302,6 +318,32 @@ class HudRenderer(Widget):
       0,
       max_color,
     )
+
+  def _draw_set_speed_chip(self, rect: rl.Rectangle) -> None:
+    """EVPilot: with AlwaysShowSetSpeed, a compact set speed stays on screen once the big MAX has faded.
+    Hidden under alerts and while disengaged, like the big one. It doesn't count as a top icon: with navigation it sits
+    right of the face and lead icon column (set_chip_inset), so the driver and lead icons stay."""
+    show = (ui_state.always_show_set_speed and self.is_cruise_set and self._can_draw_top_icons and self._engaged and
+            self._set_speed_alpha_filter.x < 0.5)
+    alpha = self._chip_alpha_filter.update(show)
+    if alpha < 1e-2:
+      return
+
+    set_speed = self.set_speed * (1 if ui_state.is_metric else KM_TO_MILE)
+    number = str(round(set_speed))
+    label = tr("MAX")
+    number_size = measure_text_cached(self._font_display, number, CHIP_NUMBER_SIZE)
+    label_size = measure_text_cached(self._font_semi_bold, label, CHIP_LABEL_SIZE)
+    width = max(number_size.x, label_size.x) + 2 * CHIP_PAD_X
+    height = CHIP_PAD_TOP + number_size.y + CHIP_GAP + label_size.y + CHIP_PAD_BOTTOM
+    chip = rl.Rectangle(rect.x + CHIP_MARGIN + self._chip_inset, rect.y + CHIP_MARGIN, width, height)
+
+    rl.draw_rectangle_rounded(chip, 0.45, 10, rl.Color(CHIP_BG.r, CHIP_BG.g, CHIP_BG.b, int(CHIP_BG.a * alpha)))
+    rl.draw_text_ex(self._font_display, number, rl.Vector2(chip.x + (width - number_size.x) / 2, chip.y + CHIP_PAD_TOP),
+                    CHIP_NUMBER_SIZE, 0, rl.Color(255, 255, 255, int(255 * alpha)))
+    rl.draw_text_ex(self._font_semi_bold, label,
+                    rl.Vector2(chip.x + (width - label_size.x) / 2, chip.y + CHIP_PAD_TOP + number_size.y + CHIP_GAP),
+                    CHIP_LABEL_SIZE, 0, rl.Color(255, 255, 255, int(204 * alpha)))
 
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:
     """Draw the current vehicle speed and unit."""
