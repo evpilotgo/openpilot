@@ -1560,6 +1560,19 @@
                   "equals": true
                 }
               ]
+            },
+            {
+              "key": "AlwaysShowSetSpeed",
+              "widget": "toggle",
+              "title": "Set Speed: Always Show (comma four)",
+              "description": "Keep a small set speed in the top corner while engaged, instead of hiding it a few seconds after a change.",
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "device_type",
+                  "equals": "mici"
+                }
+              ]
             }
           ]
         },
@@ -1613,12 +1626,6 @@
               "widget": "toggle",
               "title": "Speedometer: Hide from Onroad Screen",
               "description": "When enabled, the speedometer on the onroad screen is not displayed."
-            },
-            {
-              "key": "AlwaysShowSetSpeed",
-              "widget": "toggle",
-              "title": "Set Speed: Always Show (comma four)",
-              "description": "Keep a small set speed in the top corner while engaged, instead of hiding it a few seconds after a change."
             }
           ]
         },
