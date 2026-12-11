@@ -56,7 +56,7 @@ class CarState(CarStateBase, CarStateExt):
     ret.steeringTorque = cp.vl["EPAS_SystemStatus"]["EPAS_TorsionBarTorque"]
     ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > 1.0, 5)
 
-    ret.steerFaultTemporary = cp.vl["EPAS_AdasStatus"]["EPAS_EacErrorCode"] != 0
+    ret.steerFaultTemporary = cp.vl["EPAS_AdasStatus"]["EPAS_EacErrorCode"] != 0 or cp.vl["EPAS_SystemStatus"]["H_CAN_EPSS_ToiFlt"] != 0
 
     eac_status = cp.vl["EPAS_AdasStatus"]["EPAS_EacStatus"]
     ret.steerFaultPermanent = eac_status == 4
@@ -133,7 +133,7 @@ class CarState(CarStateBase, CarStateExt):
     self.eac_status = int(cp.vl["EPAS_AdasStatus"]["EPAS_EacStatus"])
     self.hands_on_level = int(cp.vl["EPAS_SystemStatus"]["EPAS_HandsOnLevel"])
 
-    CarStateExt.update(self, ret, can_parsers)
+    CarStateExt.update_ext(self, ret, can_parsers)
     ret_sp.speedLimit = CarStateExt.update_speed_limit(self, ret, cp_adas)
 
     return ret, ret_sp

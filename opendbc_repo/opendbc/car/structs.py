@@ -50,7 +50,7 @@ def auto_dataclass(cls=None, /, **kwargs):
 
 class StrEnum(_StrEnum):
   @staticmethod
-  def _generate_next_value_(name, *args):
+  def _generate_next_value_(name, start, count, last_values):
     # auto() defaults to name.lower()
     return name
 
@@ -144,13 +144,6 @@ class CarControlSP:
   leadOne: 'LeadData' = field(default_factory=lambda: LeadData())
   leadTwo: 'LeadData' = field(default_factory=lambda: LeadData())
   intelligentCruiseButtonManagement: 'IntelligentCruiseButtonManagement' = field(default_factory=lambda: IntelligentCruiseButtonManagement())
-  setSpeedRequest: 'CarControlSP.SetSpeedRequest' = field(default_factory=lambda: CarControlSP.SetSpeedRequest())
-
-  @auto_dataclass
-  class SetSpeedRequest:
-    """EVPilot: a set speed openpilot asks the car port to take (a speed limit change the driver didn't deny)"""
-    speed: float = auto_field()   # m/s
-    counter: int = auto_field()   # changes once per request
 
   @auto_dataclass
   class Param:
