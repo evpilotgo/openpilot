@@ -32,11 +32,21 @@ def speed_limit_follow_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.
   conv = CV.MS_TO_KPH if metric else CV.MS_TO_MPH
   unit = "km/h" if metric else "mph"
   follow = sm['longitudinalPlanSP'].speedLimit.follow
+  target, keep = round(follow.target * conv), round(follow.keep * conv)
+  # raises get their own sound, which plays even in Quiet Mode
+  sound = AudibleAlertSP.promptSpeedLimitRaise if target > keep else AudibleAlertSP.promptSingleHigh
+  if follow.confirm:
+    return Alert(
+      f"Speed limit {target} {unit}: click + to set",
+      f"Otherwise staying at {keep} {unit}",
+      AlertStatus.normal, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, sound, .2)
+  ahead = sm['longitudinalPlanSP'].speedLimit.resolver.distToSpeedLimit > 0.  # a lower map limit coming up
   return Alert(
-    f"Set speed changing to {round(follow.target * conv)} {unit}",
-    f"Click set speed to keep {round(follow.keep * conv)} {unit}",
+    f"{'Limit ahead: set speed to' if ahead else 'Set speed changing to'} {target} {unit}",
+    f"Click set speed to keep {keep} {unit}",
     AlertStatus.normal, AlertSize.mid,
-    Priority.LOW, VisualAlert.none, AudibleAlertSP.promptSingleHigh, .2)
+    Priority.LOW, VisualAlert.none, sound, .2)
 
 
 def speed_limit_adjust_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
