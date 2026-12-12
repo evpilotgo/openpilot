@@ -27,6 +27,11 @@ class DrivingLayoutMici(NavScroller):
     always_show_set_speed_toggle = BigParamControl("always show set speed", "AlwaysShowSetSpeed",
                                                    description="Keep a small set speed in the top corner while engaged,\n" +
                                                                "instead of hiding it a few seconds after a change.")
+    # EVPilot: Blendful and Lane Guard both add steering on top of the model, so only one can be on
+    self._lane_centering_toggle = BigMultiParamToggle("lane centering", "LaneCentering", ["off", "blendful", "lane guard"],
+                                                      description="Off: the model steers on its own.\n" +
+                                                                  "Blendful: nudges toward lane center. Needs a custom model.\n" +
+                                                                  "Lane guard: keeps the truck clear of lane lines and road edges.")
     always_on_dm_toggle = BigParamControl("always-on driver monitor", "AlwaysOnDM", description="Monitor the driver even when sunnypilot is not engaged.")
     enable_openpilot = BigParamControl("enable sunnypilot", "OpenpilotEnabledToggle", toggle_callback=restart_needed_callback,
                                        description="Enable to use sunnypilot driver assistance.\n" +
@@ -36,6 +41,7 @@ class DrivingLayoutMici(NavScroller):
     self._scroller.add_widgets([
       self._personality_toggle,
       self._initial_cruise_speed,
+      self._lane_centering_toggle,
       always_show_set_speed_toggle,
       always_on_dm_toggle,
       ldw_toggle,
@@ -75,6 +81,7 @@ class DrivingLayoutMici(NavScroller):
   def _update_toggles(self):
     ui_state.update_params()
     self._initial_cruise_speed.refresh()
+    self._lane_centering_toggle._load_value()  # mirror a change made from sunnylink or the 3X UI
 
     if ui_state.CP is not None:
       self._personality_toggle.set_visible(ui_state.has_longitudinal_control)

@@ -9,7 +9,9 @@ from enum import IntEnum
 
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.multilang import tr
-from openpilot.system.ui.sunnypilot.widgets.list_view import toggle_item_sp, simple_button_item_sp, option_item_sp, LineSeparatorSP
+from openpilot.system.ui.sunnypilot.widgets.list_view import toggle_item_sp, simple_button_item_sp, option_item_sp, LineSeparatorSP, \
+  multiple_button_item_sp
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_centering import LaneCentering
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.widgets import Widget
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering_sub_layouts.lane_change_settings import LaneChangeSettingsLayout
@@ -81,10 +83,18 @@ class SteeringLayout(Widget):
       description=lambda: tr("Delay before lateral control resumes after the turn signal ends."),
       label_callback=lambda delay: f'{delay} {"s"}'
     )
-    self._lane_guard_toggle = toggle_item_sp(
-      param="LaneGuardEnabled",
-      title=lambda: tr("Lane Guard"),
-      description=lambda: tr("Gently steers the body clear of lane lines and road edges. Pauses while you steer or signal."),
+    # EVPilot: Blendful and Lane Guard both add steering on top of the model, so only one can be on
+    self._lane_centering_desc = tr("Off: the model steers on its own. Blendful: a gentle nudge toward lane center, stronger when lane " +
+                                   "lines are clear; yields around obstacles; needs a non-Default model. Lane Guard: steers the body " +
+                                   "clear of lane lines and road edges; pauses while you steer or signal.")
+    self._lane_centering = multiple_button_item_sp(
+      title=lambda: tr("Lane Centering"),
+      description=self._lane_centering_desc,
+      param="LaneCentering",
+      buttons=[lambda: tr("Off"), lambda: tr("Blendful"), lambda: tr("Lane Guard")],
+      button_width=255,
+      callback=None,
+      inline=True,
     )
     self._torque_control_toggle = toggle_item_sp(
       param="EnforceTorqueControl",
@@ -112,7 +122,7 @@ class SteeringLayout(Widget):
       self._blinker_control_options,
       self._blinker_reengage_delay,
       LineSeparatorSP(40),
-      self._lane_guard_toggle,
+      self._lane_centering,
       LineSeparatorSP(40),
       self._torque_control_toggle,
       self._torque_customization_button,
@@ -150,6 +160,17 @@ class SteeringLayout(Widget):
     self._nnlc_toggle.action_item.set_enabled(ui_state.is_offroad() and torque_allowed and not enforce_torque_enabled and not jerk_aware_enabled)
     self._torque_control_toggle.action_item.set_enabled(ui_state.is_offroad() and torque_allowed and not nnlc_enabled)
     self._torque_customization_button.action_item.set_enabled(self._torque_control_toggle.action_item.get_state())
+
+    # Blendful runs in the custom model runner: with the Default model it can't be picked (and does nothing if set)
+    blendful_allowed = ui_state.active_runner_tinygrad
+    all_methods = {LaneCentering.off, LaneCentering.blendful, LaneCentering.lane_guard}
+    self._lane_centering.action_item.set_enabled_buttons(None if blendful_allowed else all_methods - {LaneCentering.blendful})
+    blendful_note = "" if blendful_allowed or ui_state.params.get("LaneCentering") != LaneCentering.blendful else \
+      f"<b>{tr('Blendful is selected but does nothing with the Default model. Pick a non-Default model, or another method.')}</b><br><br>"
+    desc = blendful_note + self._lane_centering_desc
+    if self._lane_centering.description != desc:
+      self._lane_centering.set_description(desc)
+      self._lane_centering.show_description(bool(blendful_note))
 
   def _render(self, rect):
     if self._current_panel == PanelType.LANE_CHANGE:

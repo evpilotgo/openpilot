@@ -21,6 +21,7 @@ from openpilot.common.version import get_build_metadata
 from openpilot.common.hardware.hw import Paths
 
 from openpilot.sunnypilot.system.params_migration import run_migration
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_centering import migrate_lane_centering
 
 
 def manager_init() -> None:
@@ -53,6 +54,8 @@ def manager_init() -> None:
     run_migration(params)
   if params.get_bool("AlwaysOnDMLock"):
     params.put_bool("AlwaysOnDM", True, block=True)
+
+  migrate_lane_centering(params)  # before defaults: carries the old Blendful / Lane Guard toggles over
 
   # set unset params to their default value
   for k in params.all_keys():

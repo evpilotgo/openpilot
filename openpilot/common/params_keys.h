@@ -77,7 +77,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LastOffroadStatusPacket", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, JSON}},
     {"LastAgnosPowerMonitorShutdown", {CLEAR_ON_MANAGER_START, STRING}},
     {"LastPowerDropDetected", {CLEAR_ON_MANAGER_START, STRING}},
-    {"LaneGuardEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"LaneCentering", {PERSISTENT | BACKUP, INT, "0"}},  // EVPilot: 0 off, 1 Blendful, 2 Lane Guard
+    {"LaneGuardEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},  // legacy, carried into LaneCentering once
     {"LastUpdateException", {CLEAR_ON_MANAGER_START, STRING}},
     {"LastUpdateRouteCount", {PERSISTENT, INT, "0"}},
     {"LastUpdateTime", {PERSISTENT, TIME}},
@@ -269,7 +270,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LagdValueCache", {PERSISTENT, FLOAT, "0.2"}},
     {"LaneTurnDesire", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"LaneTurnValue", {PERSISTENT | BACKUP, FLOAT, "19.0"}},
-    {"Blendful", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"Blendful", {PERSISTENT | BACKUP, BOOL, "0"}},  // legacy, carried into LaneCentering once
     {"PlanplusControl", {PERSISTENT | BACKUP, FLOAT, "1.0"}},
 
     // mapd

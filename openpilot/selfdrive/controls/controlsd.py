@@ -14,6 +14,7 @@ from opendbc.car.car_helpers import interfaces
 from opendbc.car.vehicle_model import VehicleModel
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.lane_guard import STOCK, TUNES, LaneGuard, fill_lane_guard_state
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_centering import LaneCentering, get_lane_centering
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, STEER_ANGLE_SATURATION_THRESHOLD
@@ -93,7 +94,7 @@ class Controls(ControlsExt):
       self.calibrated_pose = self.pose_calibrator.build_calibrated_pose(device_motion)
 
   def update_params_1hz(self):
-    self.lane_guard_enabled = self.params.get_bool("LaneGuardEnabled")
+    self.lane_guard_enabled = get_lane_centering(self.params) == LaneCentering.lane_guard
     self.left_hand_traffic = self.params.get_bool("IsRhdDetected")  # a right-hand drive car most likely drives on the left
     if self.CP.brand == 'rivian':
       on = self.params.get_bool("RivianOfftrackCompensationEnabled")
