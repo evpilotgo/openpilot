@@ -46,8 +46,8 @@ def test_change_applies_after_the_window():
 
 
 def test_up_and_down():
-  s = Sim(45).step(55, RAISE + 0.2)
-  assert s.set_mph == 55
+  s = Sim(55).step(65, RAISE + 0.2)  # a highway raise applies on its own
+  assert s.set_mph == 65
   s.step(35, DROP + 0.2)
   assert s.set_mph == 35 and s.chimes == 2
 
@@ -96,7 +96,45 @@ def test_no_limit():
 def test_lower_limit_waits_less_than_a_higher_one():
   s = Sim(55).step(45, DROP + 0.2)
   assert s.set_mph == 45
-  s = Sim(45).step(55, DROP + 0.2)
-  assert s.set_mph == 45  # a higher limit still waits the full window
-  s.step(55, RAISE - DROP)
-  assert s.set_mph == 55
+  s = Sim(55).step(65, DROP + 0.2)
+  assert s.set_mph == 55  # a higher limit still waits the full window
+  s.step(65, RAISE - DROP)
+  assert s.set_mph == 65
+
+
+def test_raise_below_50_needs_a_plus_click():
+  s = Sim(35).step(45)
+  assert s.f.state == FollowState.pending and s.f.confirm and s.chimes == 1
+  s.step(45, 1)
+  s.set_speed = 36 * MPH  # driver clicks + once
+  s.step(45)
+  assert s.set_mph == 45 and s.f.state == FollowState.idle
+
+
+def test_raise_below_50_without_a_click_is_ignored():
+  s = Sim(35).step(45, RAISE + 5)
+  assert s.set_mph == 35 and s.f.state == FollowState.idle and s.chimes == 1
+  s.step(45, 10)  # not asked again for the same limit
+  assert s.set_mph == 35 and s.chimes == 1
+  s.step(30, DROP + 0.2)  # a drop still applies on its own
+  assert s.set_mph == 30
+
+
+def test_raise_below_50_minus_click_keeps_yours():
+  s = Sim(35).step(45, 1)
+  s.set_speed = 34 * MPH
+  s.step(45, RAISE + 1)
+  assert s.set_mph == 34
+
+
+def test_raise_into_or_out_of_town_needs_a_click():
+  assert Sim(45).step(55).f.confirm      # set speed below 50
+  assert Sim(55).step(45).f.confirm is False  # a drop never asks
+  assert Sim(55).step(65).f.confirm is False  # both at or above 50: automatic
+
+
+def test_quiet_mode_plays_the_raise_chime():
+  from openpilot.cereal import custom
+  from openpilot.sunnypilot.selfdrive.ui.quiet_mode import ALERTS_ALWAYS_PLAY
+  sp = custom.SelfdriveStateSP.AudibleAlert
+  assert sp.promptSpeedLimitRaise in ALERTS_ALWAYS_PLAY and sp.promptSingleHigh not in ALERTS_ALWAYS_PLAY

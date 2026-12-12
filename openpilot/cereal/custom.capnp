@@ -112,6 +112,7 @@ struct SelfdriveStateSP @0x81c2f05a394cf4af {
 
     promptSingleLow @31;
     promptSingleHigh @32;
+    promptSpeedLimitRaise @33;  # EVPilot: Speed Limit Follow raising the set speed; plays in Quiet Mode
   }
 }
 
@@ -271,6 +272,7 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       target @1 :Float32;   # m/s, the set speed a pending or applied change goes to
       keep @2 :Float32;     # m/s, the set speed a deny keeps
       counter @3 :UInt32;   # +1 for every applied change; the car sets its set speed to target when it changes
+      confirm @4 :Bool;     # a raise that needs a + click to accept (below 50 mph / 80 km/h); ignored otherwise
     }
 
     enum FollowState {

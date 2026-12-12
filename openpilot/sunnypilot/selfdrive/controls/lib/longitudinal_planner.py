@@ -148,6 +148,7 @@ class LongitudinalPlannerSP:
       follow.target = float(self.slf.target)
       follow.keep = float(self.slf.keep)
       follow.counter = self.slf.counter
+      follow.confirm = self.slf.confirm
 
     # E2E Alerts
     e2eAlerts = longitudinalPlanSP.e2eAlerts
