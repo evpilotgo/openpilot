@@ -10,7 +10,9 @@ import time
 from openpilot.common.parameterized import parameterized
 
 from openpilot.cereal import custom
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MAP_DATA_AGE
+from openpilot.common.constants import CV
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MAP_DATA_AGE, approach_handon_distance
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import OffsetType
 
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver, ALL_SOURCES
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy
@@ -49,6 +51,8 @@ def setup_sm_mock(mocker):
     'unixTimestampMillis': time.monotonic() * 1e3,
   }, mocker)
   sm_mock = mocker.MagicMock()
+  # the fix's age comes from when the SubMaster received it, on the monotonic clock
+  sm_mock.recv_time = {'gpsLocation': time.monotonic(), 'gpsLocationExternal': time.monotonic()}
   sm_mock.__getitem__.side_effect = lambda key: {
     'carState': car_state,
     'liveMapDataSP': live_map_data,
@@ -141,7 +145,70 @@ class TestSpeedLimitResolverValidation(OpenpilotTestCase):
     resolver = resolver_class()
     resolver.policy = policy
     sm_mock = mocker.MagicMock()
-    sm_mock['gpsLocation'].unixTimestampMillis = (time.monotonic() - 2 * LIMIT_MAX_MAP_DATA_AGE) * 1e3
+    old = time.monotonic() - 2 * LIMIT_MAX_MAP_DATA_AGE
+    sm_mock.recv_time = {'gpsLocation': old, 'gpsLocationExternal': old}
     resolver._get_from_map_data(sm_mock)
     assert resolver.limit_solutions[SpeedLimitSource.map] == 0.
     assert resolver.distance_solutions[SpeedLimitSource.map] == 0.
+
+
+MPH = CV.MPH_TO_MS
+
+
+class TestSpeedLimitAhead(OpenpilotTestCase):
+  """EVPilot: a lower map limit ahead is handed on early enough to reach it where it begins, and stays handed on."""
+
+  def _setup(self, mocker, limit, ahead, distance, fix_age=0.):
+    resolver = SpeedLimitResolver()
+    resolver.policy = Policy.map_data_only
+    resolver.offset_type = OffsetType.off
+    map_data = create_mock({'speedLimit': limit * MPH, 'speedLimitValid': limit > 0, 'speedLimitAhead': ahead * MPH,
+                            'speedLimitAheadValid': ahead > 0, 'speedLimitAheadDistance': distance}, mocker)
+    sm = mocker.MagicMock()
+    t = time.monotonic() - fix_age
+    sm.recv_time = {'gpsLocation': t, 'gpsLocationExternal': t}
+    sm.__getitem__.side_effect = lambda key: {'liveMapDataSP': map_data,
+                                              'carStateSP': create_mock({'speedLimit': 0.}, mocker)}.get(key, mocker.MagicMock())
+    return resolver, sm, map_data
+
+  def test_far_away_keeps_the_current_limit(self, mocker):
+    d = approach_handon_distance(55 * MPH, 35 * MPH)
+    resolver, sm, _ = self._setup(mocker, 55, 35, d + 50)
+    resolver.update(55 * MPH, sm)
+    assert round(resolver.speed_limit / MPH) == 55 and resolver.distance == 0.
+
+  def test_handed_on_in_time_and_kept_while_slowing(self, mocker):
+    d = approach_handon_distance(55 * MPH, 35 * MPH)
+    resolver, sm, map_data = self._setup(mocker, 55, 35, d - 5)
+    resolver.update(55 * MPH, sm)
+    assert round(resolver.speed_limit / MPH) == 35 and 0 < resolver.distance < d
+    # slowing down shrinks the hand-on distance, but the limit ahead stays handed on
+    map_data.speedLimitAheadDistance = d - 5
+    resolver.update(40 * MPH, sm)
+    assert round(resolver.speed_limit / MPH) == 35
+    # a different limit ahead starts over
+    map_data.speedLimitAhead = 45 * MPH
+    resolver.update(40 * MPH, sm)
+    assert round(resolver.speed_limit / MPH) == 55
+
+  def test_offset_moves_the_hand_on_point(self, mocker):
+    d_plain = approach_handon_distance(55 * MPH, 35 * MPH)
+    d_offset = approach_handon_distance(55 * MPH, 40 * MPH)
+    assert d_offset < d_plain
+    resolver, sm, _ = self._setup(mocker, 55, 35, (d_plain + d_offset) / 2)
+    resolver.offset_type = OffsetType.fixed
+    resolver.offset_value = 5
+    resolver.is_metric = False
+    resolver.update(55 * MPH, sm)
+    assert round(resolver.speed_limit / MPH) == 55  # with +5 the truck aims for 40, so it doesn't need to start yet
+
+  def test_distance_travelled_since_the_fix_counts(self, mocker):
+    d = approach_handon_distance(55 * MPH, 35 * MPH)
+    resolver, sm, _ = self._setup(mocker, 55, 35, d + 20, fix_age=1.)  # 1 s old fix: ~25 m closer than mapd says
+    resolver.update(55 * MPH, sm)
+    assert round(resolver.speed_limit / MPH) == 35
+
+  def test_higher_limit_ahead_waits_for_the_sign(self, mocker):
+    resolver, sm, _ = self._setup(mocker, 35, 55, 10.)
+    resolver.update(35 * MPH, sm)
+    assert round(resolver.speed_limit / MPH) == 35

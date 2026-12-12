@@ -32,8 +32,9 @@ def speed_limit_follow_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.
   conv = CV.MS_TO_KPH if metric else CV.MS_TO_MPH
   unit = "km/h" if metric else "mph"
   follow = sm['longitudinalPlanSP'].speedLimit.follow
+  ahead = sm['longitudinalPlanSP'].speedLimit.resolver.distToSpeedLimit > 0.  # a lower map limit coming up
   return Alert(
-    f"Set speed changing to {round(follow.target * conv)} {unit}",
+    f"{'Limit ahead: set speed to' if ahead else 'Set speed changing to'} {round(follow.target * conv)} {unit}",
     f"Click set speed to keep {round(follow.keep * conv)} {unit}",
     AlertStatus.normal, AlertSize.mid,
     Priority.LOW, VisualAlert.none, AudibleAlertSP.promptSingleHigh, .2)

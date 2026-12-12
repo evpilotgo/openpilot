@@ -13,7 +13,7 @@ from openpilot.common.gps import get_gps_location_service
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD, get_sanitize_int_param
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MAP_DATA_AGE, LIMIT_ADAPT_ACC
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MAP_DATA_AGE, approach_handon_distance
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType
 
 SpeedLimitSource = custom.LongitudinalPlanSP.SpeedLimit.Source
@@ -56,6 +56,7 @@ class SpeedLimitResolver:
       Policy.combined: [SpeedLimitSource.car, SpeedLimitSource.map],
     }
     self.source = SpeedLimitSource.none
+    self._ahead_handed_on = 0.  # EVPilot: the lower map limit ahead already handed on, kept until it changes or is reached
     for source in ALL_SOURCES:
       self._reset_limit_sources(source)
 
@@ -119,37 +120,62 @@ class SpeedLimitResolver:
     self._reset_limit_sources(SpeedLimitSource.map)
     self._process_map_data(sm)
 
+  def _gps_fix_age(self, sm: messaging.SubMaster) -> float:
+    # EVPilot: how long ago the GPS fix arrived, on the monotonic clock the SubMaster stamps messages with. Upstream took
+    # time.monotonic() (seconds since boot) minus the fix's calendar time (unixTimestampMillis): hugely negative, so map
+    # data never went stale and the distance travelled since the fix was negative, which made every limit ahead look far
+    # away (upstream's "FIXME-SP: this is not working as expected"). Fix from Nimijneb/openpilot#12.
+    recv_time = getattr(sm, 'recv_time', {}).get(self._gps_location_service, 0.)
+    if recv_time <= 0.:
+      return float('inf')  # nothing received yet
+    return max(0., time.monotonic() - recv_time)
+
   def _process_map_data(self, sm: messaging.SubMaster) -> None:
-    gps_data = sm[self._gps_location_service]
     map_data = sm['liveMapDataSP']
 
-    gps_fix_age = time.monotonic() - gps_data.unixTimestampMillis * 1e-3
+    gps_fix_age = self._gps_fix_age(sm)
     if gps_fix_age > LIMIT_MAX_MAP_DATA_AGE:
+      self._ahead_handed_on = 0.
       return
 
     speed_limit = map_data.speedLimit if map_data.speedLimitValid else 0.
     next_speed_limit = map_data.speedLimitAhead if map_data.speedLimitAheadValid else 0.
 
-    self._calculate_map_data_limits(sm, speed_limit, next_speed_limit)
+    self._calculate_map_data_limits(sm, speed_limit, next_speed_limit, gps_fix_age)
 
-  def _calculate_map_data_limits(self, sm: messaging.SubMaster, speed_limit: float, next_speed_limit: float) -> None:
-    gps_data = sm[self._gps_location_service]
+  def _offset_for(self, limit: float) -> float:
+    """The offset that would be added to `limit` were it the current limit (percentage offsets scale with the limit)."""
+    current = self.speed_limit
+    self.speed_limit = limit
+    try:
+      return self._get_speed_limit_offset()
+    finally:
+      self.speed_limit = current
+
+  def _calculate_map_data_limits(self, sm: messaging.SubMaster, speed_limit: float, next_speed_limit: float,
+                                 gps_fix_age: float = 0.) -> None:
     map_data = sm['liveMapDataSP']
 
-    distance_since_fix = self.v_ego * (time.monotonic() - gps_data.unixTimestampMillis * 1e-3)
+    # mapd measures the distance from the last fix's position; the car has moved on since then
+    distance_since_fix = self.v_ego * gps_fix_age
     distance_to_speed_limit_ahead = max(0., map_data.speedLimitAheadDistance - distance_since_fix)
 
     self.limit_solutions[SpeedLimitSource.map] = speed_limit
     self.distance_solutions[SpeedLimitSource.map] = 0.
 
-    # FIXME-SP: this is not working as expected
-    if 0. < next_speed_limit < self.v_ego:
-      adapt_time = (next_speed_limit - self.v_ego) / LIMIT_ADAPT_ACC
-      adapt_distance = self.v_ego * adapt_time + 0.5 * LIMIT_ADAPT_ACC * adapt_time ** 2
+    # EVPilot: hand a lower limit ahead on once the truck needs to start slowing for it (approach_handon_distance), and
+    # keep it handed on until the limit ahead changes or the car reaches it, so slowing down can't flick it back.
+    lower_ahead = 0. < next_speed_limit and (speed_limit <= 0. or next_speed_limit < speed_limit)
+    if not lower_ahead or next_speed_limit != self._ahead_handed_on:
+      self._ahead_handed_on = 0.
+    if lower_ahead and not self._ahead_handed_on:
+      v_target = next_speed_limit + self._offset_for(next_speed_limit)
+      if self.v_ego > v_target and distance_to_speed_limit_ahead <= approach_handon_distance(self.v_ego, v_target):
+        self._ahead_handed_on = next_speed_limit
 
-      if distance_to_speed_limit_ahead <= adapt_distance:
-        self.limit_solutions[SpeedLimitSource.map] = next_speed_limit
-        self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead
+    if self._ahead_handed_on:
+      self.limit_solutions[SpeedLimitSource.map] = next_speed_limit
+      self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead
 
   def _get_source_solution_according_to_policy(self) -> custom.LongitudinalPlanSP.SpeedLimit.Source:
     sources_for_policy = self._policy_to_sources_map[Policy(self.policy)]

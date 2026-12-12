@@ -2,7 +2,8 @@
 EVPilot: Speed Limit Follow (Rivian, openpilot longitudinal).
 
 When the speed limit changes (the resolver's limit plus offset, so the Speed Limit Policy decides the sources), chime and
-wait DENY_WINDOW seconds, then move the set speed to it. Any set-speed change in that window (a click on the right
+wait FOLLOW_DROP_WINDOW (lower) or FOLLOW_RAISE_WINDOW (higher) seconds, then move the set speed to it. A lower map limit
+ahead is handed on by the resolver early enough to reach it where it begins. Any set-speed change in that window (a click on the right
 steering wheel button) denies it: the set speed stays where the driver put it, and that limit is left alone until a
 different one comes along.
 
@@ -13,12 +14,12 @@ instead.
 from openpilot.cereal import custom
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import FOLLOW_DROP_WINDOW, FOLLOW_RAISE_WINDOW
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 
 FollowState = custom.LongitudinalPlanSP.SpeedLimit.FollowState
 EventNameSP = custom.OnroadEventSP.EventName
 
-DENY_WINDOW = 5.  # s
 
 
 class SpeedLimitFollow:
@@ -78,5 +79,5 @@ class SpeedLimitFollow:
     self.state = FollowState.pending
     self.target = target / conv
     self.keep = v_cruise
-    self.timer = DENY_WINDOW
+    self.timer = FOLLOW_DROP_WINDOW if self.target < v_cruise else FOLLOW_RAISE_WINDOW
     events_sp.add(EventNameSP.speedLimitFollowPending)
