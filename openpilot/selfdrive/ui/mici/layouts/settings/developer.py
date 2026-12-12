@@ -8,6 +8,7 @@ from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callba
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.widgets.ssh_key import SshKeyFetcher
 from openpilot.selfdrive.ui.mici.widgets.rivian_login import RivianLoginButtonMici
+from openpilot.selfdrive.ui.mici.layouts.settings.riview import RiViewPageMici
 
 
 class AlphaLongConfirmPage(NavScroller):
@@ -90,6 +91,9 @@ class DeveloperLayoutMici(NavScroller):
                                               toggle_callback=lambda checked: (gui_app.set_show_touches(checked), gui_app.set_show_fps(checked)),
                                               description="Show touch locations and the UI frame rate.")
     self._opview_toggle = BigParamControl("opview streaming", "OpviewEnabled")  # takes effect the next time the car is turned on
+    self._riview_btn = BigButton("riview on\nyour phone", "scan to open", gui_app.texture("icons_mici/settings/device/phone.png", 85, 64))
+    self._riview_btn.set_click_callback(lambda: gui_app.push_widget(RiViewPageMici()))
+    self._riview_btn.set_visible(lambda: ui_state.params.get_bool("OpviewEnabled"))
 
     self._rivian_login = RivianLoginButtonMici()
 
@@ -105,6 +109,7 @@ class DeveloperLayoutMici(NavScroller):
       self._navigation_toggle,
       self._rivian_login,
       self._opview_toggle,
+      self._riview_btn,
     ])
 
     # Toggle lists
