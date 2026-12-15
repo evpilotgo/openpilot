@@ -20,6 +20,30 @@ def _adapter_class():
     def engaged(self, sm) -> bool:
       return super().engaged(sm) or sm['selfdriveStateSP'].mads.enabled
 
+    def action_function(self):
+      """Stock modeld's action function, also taking the blendful callback that modeld_v2 always passes.
+
+      With a sunnypilot model selected, modeld_v2 calls get_action_from_model(..., lat_smooth_seconds, blendful), one
+      argument more than stock's, so the first large-model frame raised TypeError and took modeld down for the drive
+      (route b764cb4ae1def71c/00000007, dev e32b39a27). Blendful's nudge goes on the raw curvature, before smoothing,
+      as in modeld_v2's own get_action_from_model."""
+      stock = super().action_function()
+
+      def get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
+                                lat_smooth_seconds=None, blendful=None):
+        from openpilot.selfdrive.controls.lib.drive_helpers import smooth_value
+        from openpilot.selfdrive.modeld import modeld as stock_modeld
+        lat_smooth = stock_modeld.LAT_SMOOTH_SECONDS if lat_smooth_seconds is None else lat_smooth_seconds
+        if blendful is None:
+          return stock(model_output, prev_action, lat_action_t, long_action_t, v_ego, lat_smooth)
+        action = stock(model_output, prev_action, lat_action_t, long_action_t, v_ego, 0.)  # unsmoothed curvature
+        if v_ego > stock_modeld.MIN_LAT_CONTROL_SPEED:
+          raw = action.desiredCurvature
+          action.desiredCurvature = float(smooth_value(raw + blendful(raw), prev_action.desiredCurvature, lat_smooth))
+        return action
+
+      return get_action_from_model
+
   return Adapter
 
 

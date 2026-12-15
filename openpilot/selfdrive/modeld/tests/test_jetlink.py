@@ -1,3 +1,4 @@
+import pytest
 import os
 from pathlib import Path
 
@@ -63,3 +64,51 @@ def test_mads_counts_as_in_control():
   assert not adapter.engaged(off)
   assert adapter.engaged(off | {'selfdriveStateSP': N(mads=N(enabled=True))})  # MADS armed or paused
   assert adapter.engaged(off | {'carControl': N(enabled=False, latActive=True, longActive=False)})
+
+
+def _model_output(curvature: float, accel: float):
+  import numpy as np
+  return {'action': np.array([[curvature * 10. ** 2, accel]], dtype=np.float32)}  # action is curvature * v^2, then accel
+
+
+def test_the_action_function_takes_modeld_v2s_blendful():
+  # route b764cb4ae1def71c/00000007: modeld_v2 passes blendful as a 7th argument, and stock's function took 6, so the first
+  # large-model frame raised TypeError and modeld stayed down for the drive
+  from openpilot.cereal import log
+  stock = __import__('jetlink.openpilot.stock', fromlist=['Stock']).Stock().action_function()
+  action_function = jetlink_adapter.adapter().action_function()
+  prev = log.ModelDataV2.Action(desiredCurvature=0.001, desiredAcceleration=0.2)
+  args = (_model_output(0.002, 0.5), prev, 0.2, 0.3, 10.)
+
+  # the call exactly as modeld_v2 makes it
+  nudged = action_function(*args, 0.0, lambda curvature: 0.0005)
+  assert nudged.desiredCurvature == pytest.approx(0.0025)  # LAT_SMOOTH 0: the nudge lands on the raw curvature
+  plain = action_function(*args, 0.0, None)
+  expected = stock(*args, 0.0)
+  assert plain.desiredCurvature == pytest.approx(expected.desiredCurvature)
+  assert plain.desiredAcceleration == pytest.approx(expected.desiredAcceleration)
+  assert nudged.desiredAcceleration == pytest.approx(expected.desiredAcceleration)
+
+
+def test_the_action_function_smooths_after_the_nudge():
+  from openpilot.cereal import log
+  action_function = jetlink_adapter.adapter().action_function()
+  prev = log.ModelDataV2.Action(desiredCurvature=0.001, desiredAcceleration=0.)
+  out = action_function(_model_output(0.002, 0.), prev, 0.2, 0.3, 10., 0.5, lambda curvature: 0.001)
+  import numpy as np
+  alpha = 1 - np.exp(-0.05 / 0.5)
+  assert out.desiredCurvature == pytest.approx(alpha * 0.003 + (1 - alpha) * 0.001)  # (raw + nudge), then smoothed
+
+
+def test_every_modelds_action_call_fits_the_adapter():
+  # whatever modeld_v2 passes to get_action_from_model, the adapter's function must accept it
+  import ast
+  import inspect
+  params = inspect.signature(jetlink_adapter.adapter().action_function()).parameters
+  root = Path(__file__).parents[3] / 'sunnypilot' / 'modeld_v2' / 'modeld.py'
+  calls = [n for n in ast.walk(ast.parse(root.read_text())) if isinstance(n, ast.Call)
+           and isinstance(n.func, ast.Attribute) and n.func.attr == 'get_action_from_model']
+  assert calls
+  for call in calls:
+    assert len(call.args) <= len(params)
+    assert {k.arg for k in call.keywords} <= set(params)
