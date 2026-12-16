@@ -11,11 +11,11 @@ from opendbc.car.vehicle_model import VehicleModel
 
 # EPAS angle envelope (EPAS_High_Angle_Cmd_Err)
 EPAS_FW_MAX_ANGLE_BP = [0.0, 2.78, 5.56, 8.33, 12.50, 16.67, 22.22, 27.78]  # m/s
-EPAS_FW_MAX_ANGLE_V  = [500, 500,  250,  150,  85,    56,    40,    25   ]  # deg
+EPAS_FW_MAX_ANGLE_V  = [500, 500,  250,  150,  85,    56,    40,    25]  # deg
 
 # EPAS windowed rate limit (EPAS_High_Actual_Angle_Rate_Err)
 EPAS_FW_RATE_BP = [5.56, 8.33, 12.50, 16.67]  # m/s
-EPAS_FW_RATE_V  = [4.50, 1.50, 0.60,  0.18 ]  # deg/frame
+EPAS_FW_RATE_V  = [4.50, 1.50, 0.60,  0.18]  # deg/frame
 
 EPAS_FW_ANGLE_MARGIN = 0.98
 EPAS_FW_RATE_MARGIN  = 0.94
@@ -39,6 +39,10 @@ EAC_RECOVER_FRAMES = 15       # angle frames with the EPAS EAC not active before
 TOI_MAX_ANGLE_DEG = 90
 TOI_MAX_ANGLE_FRAMES = 89        # frames held high before a blip (~0.9s)
 TOI_BLIP_FRAMES = 2              # frames to release ACM_lkaActToi
+
+# yield to a driver steering further into a low-speed turn than openpilot wants
+ASSIST_YIELD_MAX_SPEED = 9.0     # m/s, ~20 mph, turns only
+ASSIST_YIELD_MIN_ANGLE_DEG = 30.0
 
 
 class _RateBudget:
@@ -102,7 +106,7 @@ class ExternalController:
     desired_angle = float(actuators.steeringAngleDeg)
     self._update_torque_active(CS, lat_active, desired_angle)
     self._update_angle(CS, lat_active, desired_angle)
-    self._update_torque(CS, actuators)
+    self._update_torque(CS, actuators, desired_angle)
 
   def _update_wheel_touched(self, wheel_touched, wheel_touched_min_count):
     self.wheel_touch_cnt += 1 if wheel_touched else -1
@@ -224,7 +228,17 @@ class ExternalController:
     self.apply_angle_last = apply_angle
     self.rate_budget.push(apply_angle)
 
-  def _update_torque(self, CS, actuators):
+  @staticmethod
+  def _driver_assisting_turn(CS, desired_angle: float) -> bool:
+    # driver pushing the wheel further into the turn, already past the angle openpilot wants
+    angle = CS.out.steeringAngleDeg
+    turn_dir = math.copysign(1.0, angle)
+    return (CS.out.steeringPressed and CS.out.vEgoRaw < ASSIST_YIELD_MAX_SPEED and
+            abs(angle) > ASSIST_YIELD_MIN_ANGLE_DEG and
+            CS.out.steeringTorque * turn_dir > 0 and
+            angle * turn_dir > desired_angle * turn_dir)
+
+  def _update_torque(self, CS, actuators, desired_angle: float = 0.0):
     if not self.torque_active:
       self.apply_torque_last = 0
       self.toi_act_cmd = False
@@ -234,6 +248,9 @@ class ExternalController:
     v_ego = CS.out.vEgoRaw
     steer_max = round(float(np.interp(v_ego, CCP.STEER_MAX_LOOKUP[0], CCP.STEER_MAX_LOOKUP[1])))
     new_torque = int(round(float(actuators.torque) * steer_max))
+    # don't pull the wheel back against a driver tightening the turn, fade to 0 through the rate limiter
+    if self._driver_assisting_turn(CS, desired_angle) and new_torque * CS.out.steeringAngleDeg < 0:
+      new_torque = 0
     apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last,
                                                     CS.out.steeringTorque, CCP, steer_max)
 

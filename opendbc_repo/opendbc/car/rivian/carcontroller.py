@@ -4,7 +4,8 @@ from opendbc.car import Bus, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.rivian.ext_controller import ExternalController, get_safety_CP  # noqa: F401
-from opendbc.car.rivian.riviancan import create_angle_steering, create_lka_steering, create_longitudinal, create_wheel_touch, create_adas_status, create_acm_status
+from opendbc.car.rivian.riviancan import create_angle_steering, create_lka_steering, create_longitudinal, create_wheel_touch, create_adas_status, \
+                                         create_acm_status
 from opendbc.car.rivian.values import CarControllerParams, RivianFlags
 
 from opendbc.sunnypilot.car.rivian.mads import MadsCarController
@@ -31,9 +32,18 @@ class CarController(CarControllerBase, MadsCarController):
     self.acm_watch_frames = 0
     self.acm_not_ready = self.acm_low_speed = False
     self.erc = ExternalController()
+    self.set_speed_counter = 0
+    self.set_speed_request = (0., 0)  # (m/s, counter), set by card
 
   def update(self, CC, CC_SP, CS, now_nanos):
-    MadsCarController.update(self, CC, CC_SP, CS)
+    MadsCarController.update_mads(self, CC, CC_SP, CS)
+    # EVPilot: a speed limit change the driver didn't deny moves the set speed (openpilot long keeps it in CarStateExt).
+    # card sets set_speed_request from longitudinalPlanSP.speedLimit.follow
+    speed, counter = self.set_speed_request
+    if counter != self.set_speed_counter:
+      self.set_speed_counter = counter
+      if self.CP.openpilotLongitudinalControl:
+        CS.apply_set_speed(speed, CS.out.cruiseState.enabled)
     actuators = CC.actuators
     can_sends = []
 

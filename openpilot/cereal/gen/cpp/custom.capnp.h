@@ -82,6 +82,7 @@ enum class AudibleAlert_878e32a6bc486e3f: uint16_t {
   RESERVED30,
   PROMPT_SINGLE_LOW,
   PROMPT_SINGLE_HIGH,
+  PROMPT_SPEED_LIMIT_RAISE,
 };
 CAPNP_DECLARE_ENUM(AudibleAlert, 878e32a6bc486e3f);
 CAPNP_DECLARE_SCHEMA(aedffd8f31e7b55d);
@@ -150,6 +151,14 @@ enum class MapState_d5b11212024bdeb7: uint16_t {
 };
 CAPNP_DECLARE_ENUM(MapState, d5b11212024bdeb7);
 CAPNP_DECLARE_SCHEMA(9a9eb851ffa822bb);
+CAPNP_DECLARE_SCHEMA(ba81ce8f9f8983fa);
+CAPNP_DECLARE_SCHEMA(b3270f58f58367fb);
+enum class FollowState_b3270f58f58367fb: uint16_t {
+  OFF,
+  IDLE,
+  PENDING,
+};
+CAPNP_DECLARE_ENUM(FollowState, b3270f58f58367fb);
 CAPNP_DECLARE_SCHEMA(ddc5f84b422c0a68);
 CAPNP_DECLARE_SCHEMA(d5fede8961865a11);
 CAPNP_DECLARE_SCHEMA(a838e963f5ce795d);
@@ -209,12 +218,32 @@ enum class EventName_b8007ed8a646b5e6: uint16_t {
   E2E_CHIME,
   LANE_CHANGE_ROAD_EDGE,
   BIG_MODEL_READY,
+  BELOW_MADS_MIN_ENGAGE_SPEED,
+  JETLINK_LOST,
+  ACC_TURNED_OFF_BY_CAR,
+  SPEED_LIMIT_FOLLOW_PENDING,
 };
 CAPNP_DECLARE_ENUM(EventName, b8007ed8a646b5e6);
 CAPNP_DECLARE_SCHEMA(80ae746ee2596b11);
 CAPNP_DECLARE_SCHEMA(dafc8108312924ef);
 CAPNP_DECLARE_SCHEMA(817ed0dfcd0ed40f);
 CAPNP_DECLARE_SCHEMA(a5cd762cd951a455);
+CAPNP_DECLARE_SCHEMA(a3c38df4d610d610);
+CAPNP_DECLARE_SCHEMA(ef37bdaa12fca4cb);
+enum class PausedReason_ef37bdaa12fca4cb: uint16_t {
+  NONE,
+  DRIVER_STEERING,
+  LANE_CHANGE,
+  SLOW,
+};
+CAPNP_DECLARE_ENUM(PausedReason, ef37bdaa12fca4cb);
+CAPNP_DECLARE_SCHEMA(94d1dedd973131f0);
+enum class Source_94d1dedd973131f0: uint16_t {
+  NONE,
+  LANE_LINE,
+  ROAD_EDGE,
+};
+CAPNP_DECLARE_ENUM(Source, 94d1dedd973131f0);
 CAPNP_DECLARE_SCHEMA(e20e376316fa68c4);
 CAPNP_DECLARE_SCHEMA(ea24c774913a9952);
 enum class ParamType_ea24c774913a9952: uint16_t {
@@ -562,6 +591,9 @@ struct LongitudinalPlanSP::SpeedLimit {
   class Reader;
   class Builder;
   class Pipeline;
+  struct Follow;
+  typedef ::capnp::schemas::FollowState_b3270f58f58367fb FollowState;
+
   struct Resolver;
   struct Assist;
   typedef ::capnp::schemas::Source_a838e963f5ce795d Source;
@@ -570,7 +602,22 @@ struct LongitudinalPlanSP::SpeedLimit {
 
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(9a9eb851ffa822bb, 0, 2)
+    CAPNP_DECLARE_STRUCT_HEADER(9a9eb851ffa822bb, 0, 3)
+    #if !CAPNP_LITE
+    static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
+    #endif  // !CAPNP_LITE
+  };
+};
+
+struct LongitudinalPlanSP::SpeedLimit::Follow {
+  Follow() = delete;
+
+  class Reader;
+  class Builder;
+  class Pipeline;
+
+  struct _capnpPrivate {
+    CAPNP_DECLARE_STRUCT_HEADER(ba81ce8f9f8983fa, 2, 0)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -723,12 +770,32 @@ struct CarControlSP {
   class Reader;
   class Builder;
   class Pipeline;
+  struct LaneGuardState;
   struct Param;
   typedef ::capnp::schemas::ParamType_ea24c774913a9952 ParamType;
 
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(a5cd762cd951a455, 0, 5)
+    CAPNP_DECLARE_STRUCT_HEADER(a5cd762cd951a455, 0, 6)
+    #if !CAPNP_LITE
+    static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
+    #endif  // !CAPNP_LITE
+  };
+};
+
+struct CarControlSP::LaneGuardState {
+  LaneGuardState() = delete;
+
+  class Reader;
+  class Builder;
+  class Pipeline;
+  typedef ::capnp::schemas::PausedReason_ef37bdaa12fca4cb PausedReason;
+
+  typedef ::capnp::schemas::Source_94d1dedd973131f0 Source;
+
+
+  struct _capnpPrivate {
+    CAPNP_DECLARE_STRUCT_HEADER(a3c38df4d610d610, 3, 0)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -855,22 +922,22 @@ struct ModelDataV2SP {
 
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(a1680744031fdb2d, 1, 0)
+    CAPNP_DECLARE_STRUCT_HEADER(a1680744031fdb2d, 4, 0)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
   };
 };
 
-struct CustomReserved10 {
-  CustomReserved10() = delete;
+struct GpsLocationSP {
+  GpsLocationSP() = delete;
 
   class Reader;
   class Builder;
   class Pipeline;
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(cb9fd56c7057593a, 0, 0)
+    CAPNP_DECLARE_STRUCT_HEADER(cb9fd56c7057593a, 5, 0)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -2833,6 +2900,9 @@ public:
   inline bool hasAssist() const;
   inline  ::cereal::LongitudinalPlanSP::SpeedLimit::Assist::Reader getAssist() const;
 
+  inline bool hasFollow() const;
+  inline  ::cereal::LongitudinalPlanSP::SpeedLimit::Follow::Reader getFollow() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -2875,6 +2945,13 @@ public:
   inline void adoptAssist(::capnp::Orphan< ::cereal::LongitudinalPlanSP::SpeedLimit::Assist>&& value);
   inline ::capnp::Orphan< ::cereal::LongitudinalPlanSP::SpeedLimit::Assist> disownAssist();
 
+  inline bool hasFollow();
+  inline  ::cereal::LongitudinalPlanSP::SpeedLimit::Follow::Builder getFollow();
+  inline void setFollow( ::cereal::LongitudinalPlanSP::SpeedLimit::Follow::Reader value);
+  inline  ::cereal::LongitudinalPlanSP::SpeedLimit::Follow::Builder initFollow();
+  inline void adoptFollow(::capnp::Orphan< ::cereal::LongitudinalPlanSP::SpeedLimit::Follow>&& value);
+  inline ::capnp::Orphan< ::cereal::LongitudinalPlanSP::SpeedLimit::Follow> disownFollow();
+
 private:
   ::capnp::_::StructBuilder _builder;
   template <typename, ::capnp::Kind>
@@ -2895,6 +2972,103 @@ public:
 
   inline  ::cereal::LongitudinalPlanSP::SpeedLimit::Resolver::Pipeline getResolver();
   inline  ::cereal::LongitudinalPlanSP::SpeedLimit::Assist::Pipeline getAssist();
+  inline  ::cereal::LongitudinalPlanSP::SpeedLimit::Follow::Pipeline getFollow();
+private:
+  ::capnp::AnyPointer::Pipeline _typeless;
+  friend class ::capnp::PipelineHook;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+};
+#endif  // !CAPNP_LITE
+
+class LongitudinalPlanSP::SpeedLimit::Follow::Reader {
+public:
+  typedef Follow Reads;
+
+  Reader() = default;
+  inline explicit Reader(::capnp::_::StructReader base): _reader(base) {}
+
+  inline ::capnp::MessageSize totalSize() const {
+    return _reader.totalSize().asPublic();
+  }
+
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const {
+    return ::capnp::_::structString(_reader, *_capnpPrivate::brand());
+  }
+#endif  // !CAPNP_LITE
+
+  inline  ::cereal::LongitudinalPlanSP::SpeedLimit::FollowState getState() const;
+
+  inline float getTarget() const;
+
+  inline float getKeep() const;
+
+  inline  ::uint32_t getCounter() const;
+
+  inline bool getConfirm() const;
+
+private:
+  ::capnp::_::StructReader _reader;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::List;
+  friend class ::capnp::MessageBuilder;
+  friend class ::capnp::Orphanage;
+};
+
+class LongitudinalPlanSP::SpeedLimit::Follow::Builder {
+public:
+  typedef Follow Builds;
+
+  Builder() = delete;  // Deleted to discourage incorrect usage.
+                       // You can explicitly initialize to nullptr instead.
+  inline Builder(decltype(nullptr)) {}
+  inline explicit Builder(::capnp::_::StructBuilder base): _builder(base) {}
+  inline operator Reader() const { return Reader(_builder.asReader()); }
+  inline Reader asReader() const { return *this; }
+
+  inline ::capnp::MessageSize totalSize() const { return asReader().totalSize(); }
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const { return asReader().toString(); }
+#endif  // !CAPNP_LITE
+
+  inline  ::cereal::LongitudinalPlanSP::SpeedLimit::FollowState getState();
+  inline void setState( ::cereal::LongitudinalPlanSP::SpeedLimit::FollowState value);
+
+  inline float getTarget();
+  inline void setTarget(float value);
+
+  inline float getKeep();
+  inline void setKeep(float value);
+
+  inline  ::uint32_t getCounter();
+  inline void setCounter( ::uint32_t value);
+
+  inline bool getConfirm();
+  inline void setConfirm(bool value);
+
+private:
+  ::capnp::_::StructBuilder _builder;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  friend class ::capnp::Orphanage;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+};
+
+#if !CAPNP_LITE
+class LongitudinalPlanSP::SpeedLimit::Follow::Pipeline {
+public:
+  typedef Follow Pipelines;
+
+  inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
+  inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
+      : _typeless(kj::mv(typeless)) {}
+
 private:
   ::capnp::AnyPointer::Pipeline _typeless;
   friend class ::capnp::PipelineHook;
@@ -3802,6 +3976,9 @@ public:
   inline bool hasIntelligentCruiseButtonManagement() const;
   inline  ::cereal::IntelligentCruiseButtonManagement::Reader getIntelligentCruiseButtonManagement() const;
 
+  inline bool hasLaneGuard() const;
+  inline  ::cereal::CarControlSP::LaneGuardState::Reader getLaneGuard() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -3865,6 +4042,13 @@ public:
   inline void adoptIntelligentCruiseButtonManagement(::capnp::Orphan< ::cereal::IntelligentCruiseButtonManagement>&& value);
   inline ::capnp::Orphan< ::cereal::IntelligentCruiseButtonManagement> disownIntelligentCruiseButtonManagement();
 
+  inline bool hasLaneGuard();
+  inline  ::cereal::CarControlSP::LaneGuardState::Builder getLaneGuard();
+  inline void setLaneGuard( ::cereal::CarControlSP::LaneGuardState::Reader value);
+  inline  ::cereal::CarControlSP::LaneGuardState::Builder initLaneGuard();
+  inline void adoptLaneGuard(::capnp::Orphan< ::cereal::CarControlSP::LaneGuardState>&& value);
+  inline ::capnp::Orphan< ::cereal::CarControlSP::LaneGuardState> disownLaneGuard();
+
 private:
   ::capnp::_::StructBuilder _builder;
   template <typename, ::capnp::Kind>
@@ -3887,6 +4071,133 @@ public:
   inline  ::cereal::LeadData::Pipeline getLeadOne();
   inline  ::cereal::LeadData::Pipeline getLeadTwo();
   inline  ::cereal::IntelligentCruiseButtonManagement::Pipeline getIntelligentCruiseButtonManagement();
+  inline  ::cereal::CarControlSP::LaneGuardState::Pipeline getLaneGuard();
+private:
+  ::capnp::AnyPointer::Pipeline _typeless;
+  friend class ::capnp::PipelineHook;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+};
+#endif  // !CAPNP_LITE
+
+class CarControlSP::LaneGuardState::Reader {
+public:
+  typedef LaneGuardState Reads;
+
+  Reader() = default;
+  inline explicit Reader(::capnp::_::StructReader base): _reader(base) {}
+
+  inline ::capnp::MessageSize totalSize() const {
+    return _reader.totalSize().asPublic();
+  }
+
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const {
+    return ::capnp::_::structString(_reader, *_capnpPrivate::brand());
+  }
+#endif  // !CAPNP_LITE
+
+  inline bool getEnabled() const;
+
+  inline bool getActive() const;
+
+  inline  ::cereal::CarControlSP::LaneGuardState::PausedReason getPausedReason() const;
+
+  inline float getCurvature() const;
+
+  inline  ::cereal::CarControlSP::LaneGuardState::Source getSource() const;
+
+  inline bool getLeftLineGuarded() const;
+
+  inline bool getRightLineGuarded() const;
+
+  inline bool getLeftEdgeGuarded() const;
+
+  inline bool getRightEdgeGuarded() const;
+
+  inline float getLeftGap() const;
+
+  inline float getRightGap() const;
+
+private:
+  ::capnp::_::StructReader _reader;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::List;
+  friend class ::capnp::MessageBuilder;
+  friend class ::capnp::Orphanage;
+};
+
+class CarControlSP::LaneGuardState::Builder {
+public:
+  typedef LaneGuardState Builds;
+
+  Builder() = delete;  // Deleted to discourage incorrect usage.
+                       // You can explicitly initialize to nullptr instead.
+  inline Builder(decltype(nullptr)) {}
+  inline explicit Builder(::capnp::_::StructBuilder base): _builder(base) {}
+  inline operator Reader() const { return Reader(_builder.asReader()); }
+  inline Reader asReader() const { return *this; }
+
+  inline ::capnp::MessageSize totalSize() const { return asReader().totalSize(); }
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const { return asReader().toString(); }
+#endif  // !CAPNP_LITE
+
+  inline bool getEnabled();
+  inline void setEnabled(bool value);
+
+  inline bool getActive();
+  inline void setActive(bool value);
+
+  inline  ::cereal::CarControlSP::LaneGuardState::PausedReason getPausedReason();
+  inline void setPausedReason( ::cereal::CarControlSP::LaneGuardState::PausedReason value);
+
+  inline float getCurvature();
+  inline void setCurvature(float value);
+
+  inline  ::cereal::CarControlSP::LaneGuardState::Source getSource();
+  inline void setSource( ::cereal::CarControlSP::LaneGuardState::Source value);
+
+  inline bool getLeftLineGuarded();
+  inline void setLeftLineGuarded(bool value);
+
+  inline bool getRightLineGuarded();
+  inline void setRightLineGuarded(bool value);
+
+  inline bool getLeftEdgeGuarded();
+  inline void setLeftEdgeGuarded(bool value);
+
+  inline bool getRightEdgeGuarded();
+  inline void setRightEdgeGuarded(bool value);
+
+  inline float getLeftGap();
+  inline void setLeftGap(float value);
+
+  inline float getRightGap();
+  inline void setRightGap(float value);
+
+private:
+  ::capnp::_::StructBuilder _builder;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  friend class ::capnp::Orphanage;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+};
+
+#if !CAPNP_LITE
+class CarControlSP::LaneGuardState::Pipeline {
+public:
+  typedef LaneGuardState Pipelines;
+
+  inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
+  inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
+      : _typeless(kj::mv(typeless)) {}
+
 private:
   ::capnp::AnyPointer::Pipeline _typeless;
   friend class ::capnp::PipelineHook;
@@ -4673,6 +4984,20 @@ public:
 
   inline bool getRightLaneChangeEdgeBlock() const;
 
+  inline float getBlendfulCurvature() const;
+
+  inline float getBlendfulTrust() const;
+
+  inline float getModelCurvature() const;
+
+  inline bool getBlendfulGoingAround() const;
+
+  inline float getBlendfulLeftProb() const;
+
+  inline float getBlendfulRightProb() const;
+
+  inline float getBlendfulLaneWidth() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -4710,6 +5035,27 @@ public:
   inline bool getRightLaneChangeEdgeBlock();
   inline void setRightLaneChangeEdgeBlock(bool value);
 
+  inline float getBlendfulCurvature();
+  inline void setBlendfulCurvature(float value);
+
+  inline float getBlendfulTrust();
+  inline void setBlendfulTrust(float value);
+
+  inline float getModelCurvature();
+  inline void setModelCurvature(float value);
+
+  inline bool getBlendfulGoingAround();
+  inline void setBlendfulGoingAround(bool value);
+
+  inline float getBlendfulLeftProb();
+  inline void setBlendfulLeftProb(float value);
+
+  inline float getBlendfulRightProb();
+  inline void setBlendfulRightProb(float value);
+
+  inline float getBlendfulLaneWidth();
+  inline void setBlendfulLaneWidth(float value);
+
 private:
   ::capnp::_::StructBuilder _builder;
   template <typename, ::capnp::Kind>
@@ -4736,9 +5082,9 @@ private:
 };
 #endif  // !CAPNP_LITE
 
-class CustomReserved10::Reader {
+class GpsLocationSP::Reader {
 public:
-  typedef CustomReserved10 Reads;
+  typedef GpsLocationSP Reads;
 
   Reader() = default;
   inline explicit Reader(::capnp::_::StructReader base): _reader(base) {}
@@ -4753,6 +5099,24 @@ public:
   }
 #endif  // !CAPNP_LITE
 
+  inline double getLatitude() const;
+
+  inline double getLongitude() const;
+
+  inline float getSpeed() const;
+
+  inline float getBearingDeg() const;
+
+  inline float getHorizontalAccuracy() const;
+
+  inline float getBearingAccuracyDeg() const;
+
+  inline bool getHasFix() const;
+
+  inline bool getGpsOK() const;
+
+  inline bool getFused() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -4765,9 +5129,9 @@ private:
   friend class ::capnp::Orphanage;
 };
 
-class CustomReserved10::Builder {
+class GpsLocationSP::Builder {
 public:
-  typedef CustomReserved10 Builds;
+  typedef GpsLocationSP Builds;
 
   Builder() = delete;  // Deleted to discourage incorrect usage.
                        // You can explicitly initialize to nullptr instead.
@@ -4781,6 +5145,33 @@ public:
   inline ::kj::StringTree toString() const { return asReader().toString(); }
 #endif  // !CAPNP_LITE
 
+  inline double getLatitude();
+  inline void setLatitude(double value);
+
+  inline double getLongitude();
+  inline void setLongitude(double value);
+
+  inline float getSpeed();
+  inline void setSpeed(float value);
+
+  inline float getBearingDeg();
+  inline void setBearingDeg(float value);
+
+  inline float getHorizontalAccuracy();
+  inline void setHorizontalAccuracy(float value);
+
+  inline float getBearingAccuracyDeg();
+  inline void setBearingAccuracyDeg(float value);
+
+  inline bool getHasFix();
+  inline void setHasFix(bool value);
+
+  inline bool getGpsOK();
+  inline void setGpsOK(bool value);
+
+  inline bool getFused();
+  inline void setFused(bool value);
+
 private:
   ::capnp::_::StructBuilder _builder;
   template <typename, ::capnp::Kind>
@@ -4791,9 +5182,9 @@ private:
 };
 
 #if !CAPNP_LITE
-class CustomReserved10::Pipeline {
+class GpsLocationSP::Pipeline {
 public:
-  typedef CustomReserved10 Pipelines;
+  typedef GpsLocationSP Pipelines;
 
   inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
   inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
@@ -7376,6 +7767,115 @@ inline ::capnp::Orphan< ::cereal::LongitudinalPlanSP::SpeedLimit::Assist> Longit
       ::capnp::bounded<1>() * ::capnp::POINTERS));
 }
 
+inline bool LongitudinalPlanSP::SpeedLimit::Reader::hasFollow() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS).isNull();
+}
+inline bool LongitudinalPlanSP::SpeedLimit::Builder::hasFollow() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS).isNull();
+}
+inline  ::cereal::LongitudinalPlanSP::SpeedLimit::Follow::Reader LongitudinalPlanSP::SpeedLimit::Reader::getFollow() const {
+  return ::capnp::_::PointerHelpers< ::cereal::LongitudinalPlanSP::SpeedLimit::Follow>::get(_reader.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS));
+}
+inline  ::cereal::LongitudinalPlanSP::SpeedLimit::Follow::Builder LongitudinalPlanSP::SpeedLimit::Builder::getFollow() {
+  return ::capnp::_::PointerHelpers< ::cereal::LongitudinalPlanSP::SpeedLimit::Follow>::get(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS));
+}
+#if !CAPNP_LITE
+inline  ::cereal::LongitudinalPlanSP::SpeedLimit::Follow::Pipeline LongitudinalPlanSP::SpeedLimit::Pipeline::getFollow() {
+  return  ::cereal::LongitudinalPlanSP::SpeedLimit::Follow::Pipeline(_typeless.getPointerField(2));
+}
+#endif  // !CAPNP_LITE
+inline void LongitudinalPlanSP::SpeedLimit::Builder::setFollow( ::cereal::LongitudinalPlanSP::SpeedLimit::Follow::Reader value) {
+  ::capnp::_::PointerHelpers< ::cereal::LongitudinalPlanSP::SpeedLimit::Follow>::set(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), value);
+}
+inline  ::cereal::LongitudinalPlanSP::SpeedLimit::Follow::Builder LongitudinalPlanSP::SpeedLimit::Builder::initFollow() {
+  return ::capnp::_::PointerHelpers< ::cereal::LongitudinalPlanSP::SpeedLimit::Follow>::init(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS));
+}
+inline void LongitudinalPlanSP::SpeedLimit::Builder::adoptFollow(
+    ::capnp::Orphan< ::cereal::LongitudinalPlanSP::SpeedLimit::Follow>&& value) {
+  ::capnp::_::PointerHelpers< ::cereal::LongitudinalPlanSP::SpeedLimit::Follow>::adopt(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::cereal::LongitudinalPlanSP::SpeedLimit::Follow> LongitudinalPlanSP::SpeedLimit::Builder::disownFollow() {
+  return ::capnp::_::PointerHelpers< ::cereal::LongitudinalPlanSP::SpeedLimit::Follow>::disown(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS));
+}
+
+inline  ::cereal::LongitudinalPlanSP::SpeedLimit::FollowState LongitudinalPlanSP::SpeedLimit::Follow::Reader::getState() const {
+  return _reader.getDataField< ::cereal::LongitudinalPlanSP::SpeedLimit::FollowState>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+
+inline  ::cereal::LongitudinalPlanSP::SpeedLimit::FollowState LongitudinalPlanSP::SpeedLimit::Follow::Builder::getState() {
+  return _builder.getDataField< ::cereal::LongitudinalPlanSP::SpeedLimit::FollowState>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+inline void LongitudinalPlanSP::SpeedLimit::Follow::Builder::setState( ::cereal::LongitudinalPlanSP::SpeedLimit::FollowState value) {
+  _builder.setDataField< ::cereal::LongitudinalPlanSP::SpeedLimit::FollowState>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS, value);
+}
+
+inline float LongitudinalPlanSP::SpeedLimit::Follow::Reader::getTarget() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline float LongitudinalPlanSP::SpeedLimit::Follow::Builder::getTarget() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void LongitudinalPlanSP::SpeedLimit::Follow::Builder::setTarget(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline float LongitudinalPlanSP::SpeedLimit::Follow::Reader::getKeep() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+
+inline float LongitudinalPlanSP::SpeedLimit::Follow::Builder::getKeep() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+inline void LongitudinalPlanSP::SpeedLimit::Follow::Builder::setKeep(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint32_t LongitudinalPlanSP::SpeedLimit::Follow::Reader::getCounter() const {
+  return _reader.getDataField< ::uint32_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint32_t LongitudinalPlanSP::SpeedLimit::Follow::Builder::getCounter() {
+  return _builder.getDataField< ::uint32_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void LongitudinalPlanSP::SpeedLimit::Follow::Builder::setCounter( ::uint32_t value) {
+  _builder.setDataField< ::uint32_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool LongitudinalPlanSP::SpeedLimit::Follow::Reader::getConfirm() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS);
+}
+
+inline bool LongitudinalPlanSP::SpeedLimit::Follow::Builder::getConfirm() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS);
+}
+inline void LongitudinalPlanSP::SpeedLimit::Follow::Builder::setConfirm(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS, value);
+}
+
 inline float LongitudinalPlanSP::SpeedLimit::Resolver::Reader::getSpeedLimit() const {
   return _reader.getDataField<float>(
       ::capnp::bounded<0>() * ::capnp::ELEMENTS);
@@ -8245,6 +8745,199 @@ inline void CarControlSP::Builder::adoptIntelligentCruiseButtonManagement(
 inline ::capnp::Orphan< ::cereal::IntelligentCruiseButtonManagement> CarControlSP::Builder::disownIntelligentCruiseButtonManagement() {
   return ::capnp::_::PointerHelpers< ::cereal::IntelligentCruiseButtonManagement>::disown(_builder.getPointerField(
       ::capnp::bounded<4>() * ::capnp::POINTERS));
+}
+
+inline bool CarControlSP::Reader::hasLaneGuard() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS).isNull();
+}
+inline bool CarControlSP::Builder::hasLaneGuard() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS).isNull();
+}
+inline  ::cereal::CarControlSP::LaneGuardState::Reader CarControlSP::Reader::getLaneGuard() const {
+  return ::capnp::_::PointerHelpers< ::cereal::CarControlSP::LaneGuardState>::get(_reader.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS));
+}
+inline  ::cereal::CarControlSP::LaneGuardState::Builder CarControlSP::Builder::getLaneGuard() {
+  return ::capnp::_::PointerHelpers< ::cereal::CarControlSP::LaneGuardState>::get(_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS));
+}
+#if !CAPNP_LITE
+inline  ::cereal::CarControlSP::LaneGuardState::Pipeline CarControlSP::Pipeline::getLaneGuard() {
+  return  ::cereal::CarControlSP::LaneGuardState::Pipeline(_typeless.getPointerField(5));
+}
+#endif  // !CAPNP_LITE
+inline void CarControlSP::Builder::setLaneGuard( ::cereal::CarControlSP::LaneGuardState::Reader value) {
+  ::capnp::_::PointerHelpers< ::cereal::CarControlSP::LaneGuardState>::set(_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS), value);
+}
+inline  ::cereal::CarControlSP::LaneGuardState::Builder CarControlSP::Builder::initLaneGuard() {
+  return ::capnp::_::PointerHelpers< ::cereal::CarControlSP::LaneGuardState>::init(_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS));
+}
+inline void CarControlSP::Builder::adoptLaneGuard(
+    ::capnp::Orphan< ::cereal::CarControlSP::LaneGuardState>&& value) {
+  ::capnp::_::PointerHelpers< ::cereal::CarControlSP::LaneGuardState>::adopt(_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::cereal::CarControlSP::LaneGuardState> CarControlSP::Builder::disownLaneGuard() {
+  return ::capnp::_::PointerHelpers< ::cereal::CarControlSP::LaneGuardState>::disown(_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS));
+}
+
+inline bool CarControlSP::LaneGuardState::Reader::getEnabled() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+
+inline bool CarControlSP::LaneGuardState::Builder::getEnabled() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+inline void CarControlSP::LaneGuardState::Builder::setEnabled(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool CarControlSP::LaneGuardState::Reader::getActive() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline bool CarControlSP::LaneGuardState::Builder::getActive() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void CarControlSP::LaneGuardState::Builder::setActive(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::cereal::CarControlSP::LaneGuardState::PausedReason CarControlSP::LaneGuardState::Reader::getPausedReason() const {
+  return _reader.getDataField< ::cereal::CarControlSP::LaneGuardState::PausedReason>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline  ::cereal::CarControlSP::LaneGuardState::PausedReason CarControlSP::LaneGuardState::Builder::getPausedReason() {
+  return _builder.getDataField< ::cereal::CarControlSP::LaneGuardState::PausedReason>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void CarControlSP::LaneGuardState::Builder::setPausedReason( ::cereal::CarControlSP::LaneGuardState::PausedReason value) {
+  _builder.setDataField< ::cereal::CarControlSP::LaneGuardState::PausedReason>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline float CarControlSP::LaneGuardState::Reader::getCurvature() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline float CarControlSP::LaneGuardState::Builder::getCurvature() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void CarControlSP::LaneGuardState::Builder::setCurvature(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::cereal::CarControlSP::LaneGuardState::Source CarControlSP::LaneGuardState::Reader::getSource() const {
+  return _reader.getDataField< ::cereal::CarControlSP::LaneGuardState::Source>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+
+inline  ::cereal::CarControlSP::LaneGuardState::Source CarControlSP::LaneGuardState::Builder::getSource() {
+  return _builder.getDataField< ::cereal::CarControlSP::LaneGuardState::Source>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+inline void CarControlSP::LaneGuardState::Builder::setSource( ::cereal::CarControlSP::LaneGuardState::Source value) {
+  _builder.setDataField< ::cereal::CarControlSP::LaneGuardState::Source>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool CarControlSP::LaneGuardState::Reader::getLeftLineGuarded() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+
+inline bool CarControlSP::LaneGuardState::Builder::getLeftLineGuarded() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+inline void CarControlSP::LaneGuardState::Builder::setLeftLineGuarded(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool CarControlSP::LaneGuardState::Reader::getRightLineGuarded() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline bool CarControlSP::LaneGuardState::Builder::getRightLineGuarded() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void CarControlSP::LaneGuardState::Builder::setRightLineGuarded(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool CarControlSP::LaneGuardState::Reader::getLeftEdgeGuarded() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+
+inline bool CarControlSP::LaneGuardState::Builder::getLeftEdgeGuarded() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+inline void CarControlSP::LaneGuardState::Builder::setLeftEdgeGuarded(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool CarControlSP::LaneGuardState::Reader::getRightEdgeGuarded() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+
+inline bool CarControlSP::LaneGuardState::Builder::getRightEdgeGuarded() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+inline void CarControlSP::LaneGuardState::Builder::setRightEdgeGuarded(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS, value);
+}
+
+inline float CarControlSP::LaneGuardState::Reader::getLeftGap() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline float CarControlSP::LaneGuardState::Builder::getLeftGap() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void CarControlSP::LaneGuardState::Builder::setLeftGap(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline float CarControlSP::LaneGuardState::Reader::getRightGap() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+
+inline float CarControlSP::LaneGuardState::Builder::getRightGap() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+inline void CarControlSP::LaneGuardState::Builder::setRightGap(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, value);
 }
 
 inline bool CarControlSP::Param::Reader::hasKey() const {
@@ -9117,6 +9810,230 @@ inline bool ModelDataV2SP::Builder::getRightLaneChangeEdgeBlock() {
 inline void ModelDataV2SP::Builder::setRightLaneChangeEdgeBlock(bool value) {
   _builder.setDataField<bool>(
       ::capnp::bounded<17>() * ::capnp::ELEMENTS, value);
+}
+
+inline float ModelDataV2SP::Reader::getBlendfulCurvature() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline float ModelDataV2SP::Builder::getBlendfulCurvature() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void ModelDataV2SP::Builder::setBlendfulCurvature(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline float ModelDataV2SP::Reader::getBlendfulTrust() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+
+inline float ModelDataV2SP::Builder::getBlendfulTrust() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+inline void ModelDataV2SP::Builder::setBlendfulTrust(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
+}
+
+inline float ModelDataV2SP::Reader::getModelCurvature() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline float ModelDataV2SP::Builder::getModelCurvature() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void ModelDataV2SP::Builder::setModelCurvature(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool ModelDataV2SP::Reader::getBlendfulGoingAround() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+
+inline bool ModelDataV2SP::Builder::getBlendfulGoingAround() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+inline void ModelDataV2SP::Builder::setBlendfulGoingAround(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS, value);
+}
+
+inline float ModelDataV2SP::Reader::getBlendfulLeftProb() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+
+inline float ModelDataV2SP::Builder::getBlendfulLeftProb() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+inline void ModelDataV2SP::Builder::setBlendfulLeftProb(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, value);
+}
+
+inline float ModelDataV2SP::Reader::getBlendfulRightProb() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+
+inline float ModelDataV2SP::Builder::getBlendfulRightProb() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+inline void ModelDataV2SP::Builder::setBlendfulRightProb(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS, value);
+}
+
+inline float ModelDataV2SP::Reader::getBlendfulLaneWidth() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+
+inline float ModelDataV2SP::Builder::getBlendfulLaneWidth() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+inline void ModelDataV2SP::Builder::setBlendfulLaneWidth(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS, value);
+}
+
+inline double GpsLocationSP::Reader::getLatitude() const {
+  return _reader.getDataField<double>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+
+inline double GpsLocationSP::Builder::getLatitude() {
+  return _builder.getDataField<double>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+inline void GpsLocationSP::Builder::setLatitude(double value) {
+  _builder.setDataField<double>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS, value);
+}
+
+inline double GpsLocationSP::Reader::getLongitude() const {
+  return _reader.getDataField<double>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline double GpsLocationSP::Builder::getLongitude() {
+  return _builder.getDataField<double>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void GpsLocationSP::Builder::setLongitude(double value) {
+  _builder.setDataField<double>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline float GpsLocationSP::Reader::getSpeed() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+
+inline float GpsLocationSP::Builder::getSpeed() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+inline void GpsLocationSP::Builder::setSpeed(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, value);
+}
+
+inline float GpsLocationSP::Reader::getBearingDeg() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+
+inline float GpsLocationSP::Builder::getBearingDeg() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+inline void GpsLocationSP::Builder::setBearingDeg(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS, value);
+}
+
+inline float GpsLocationSP::Reader::getHorizontalAccuracy() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+
+inline float GpsLocationSP::Builder::getHorizontalAccuracy() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+inline void GpsLocationSP::Builder::setHorizontalAccuracy(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS, value);
+}
+
+inline float GpsLocationSP::Reader::getBearingAccuracyDeg() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS);
+}
+
+inline float GpsLocationSP::Builder::getBearingAccuracyDeg() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS);
+}
+inline void GpsLocationSP::Builder::setBearingAccuracyDeg(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool GpsLocationSP::Reader::getHasFix() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<256>() * ::capnp::ELEMENTS);
+}
+
+inline bool GpsLocationSP::Builder::getHasFix() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<256>() * ::capnp::ELEMENTS);
+}
+inline void GpsLocationSP::Builder::setHasFix(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<256>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool GpsLocationSP::Reader::getGpsOK() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<257>() * ::capnp::ELEMENTS);
+}
+
+inline bool GpsLocationSP::Builder::getGpsOK() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<257>() * ::capnp::ELEMENTS);
+}
+inline void GpsLocationSP::Builder::setGpsOK(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<257>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool GpsLocationSP::Reader::getFused() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<258>() * ::capnp::ELEMENTS);
+}
+
+inline bool GpsLocationSP::Builder::getFused() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<258>() * ::capnp::ELEMENTS);
+}
+inline void GpsLocationSP::Builder::setFused(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<258>() * ::capnp::ELEMENTS, value);
 }
 
 }  // namespace

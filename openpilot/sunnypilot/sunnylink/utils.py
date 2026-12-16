@@ -1,6 +1,7 @@
 import base64
 import gzip
 import json
+import sys
 from openpilot.sunnypilot.sunnylink.api import SunnylinkApi, UNREGISTERED_SUNNYLINK_DONGLE_ID
 from openpilot.common.params import Params, ParamKeyType
 from openpilot.common.version import is_prebuilt
@@ -40,7 +41,7 @@ def register_sunnylink():
 
   if not Params().get_bool("SunnylinkEnabled"):
     print("Sunnylink is not enabled. Exiting.")
-    exit(0)
+    sys.exit(0)
 
   if not is_prebuilt():
     extra_args = {
@@ -91,7 +92,8 @@ def save_param_from_base64_encoded_string(param_name: str, base64_encoded_data: 
   params = Params()
   # Find real param name (with correct casing)
   param_type = params.get_type(param_name)
-  value = base64.b64decode(base64_encoded_data)
+  # strict: plain text (spaces, bad padding) raises binascii.Error instead of decoding to garbage
+  value = base64.b64decode(base64_encoded_data, validate=True)
 
   if is_compressed:
     value = gzip.decompress(value)
