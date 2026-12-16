@@ -4,17 +4,19 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
-from opendbc.car.structs import car
-
+from openpilot.cereal import custom, log
 from openpilot.common.params import Params
 
-AudibleAlert = car.CarControl.HUDControl.AudibleAlert
+AudibleAlert = log.SelfdriveState.AudibleAlert
+AudibleAlertSP = custom.SelfdriveStateSP.AudibleAlert
 
 ALERTS_ALWAYS_PLAY = {
   AudibleAlert.warningSoft,
-  AudibleAlert.warningImmediate,
+  AudibleAlert.warningImmediateSystem,
+  AudibleAlert.warningImmediateUser,
   AudibleAlert.promptDistracted,
   AudibleAlert.promptRepeat,
+  AudibleAlertSP.promptSpeedLimitRaise,  # EVPilot: Speed Limit Follow raising the set speed is never silent
 }
 
 

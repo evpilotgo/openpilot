@@ -15,6 +15,10 @@ TOI_MAX_ANGLE_DEG = 90
 TOI_MAX_ANGLE_FRAMES = 89        # frames held high before a blip (~0.9s)
 TOI_BLIP_FRAMES = 2              # frames to release ACM_lkaActToi
 
+# yield to a driver steering further into a low-speed turn than openpilot wants
+ASSIST_YIELD_MAX_SPEED = 9.0     # m/s, ~20 mph, turns only
+ASSIST_YIELD_MIN_ANGLE_DEG = 30.0
+
 
 def get_safety_CP():
   # the panda safety still checks 0x110 angle limits, its tests build the vehicle model from this
@@ -43,8 +47,10 @@ class ExternalController:
 
   def update(self, CS, lat_active: bool, actuators):
     self._update_hands_on(CS)
+    # computed by the angle controller in controlsd with live vehicle parameters, even on this torque-only build
+    desired_angle = float(actuators.steeringAngleDeg)
     self._update_torque_active(lat_active)
-    self._update_torque(CS, actuators)
+    self._update_torque(CS, actuators, desired_angle)
 
   def _update_wheel_touched(self, wheel_touched, wheel_touched_min_count):
     self.wheel_touch_cnt += 1 if wheel_touched else -1
@@ -80,7 +86,17 @@ class ExternalController:
     # torque is the only channel on this build: active whenever lat_active, no angle mode to hand back to
     self.torque_active = lat_active
 
-  def _update_torque(self, CS, actuators):
+  @staticmethod
+  def _driver_assisting_turn(CS, desired_angle: float) -> bool:
+    # driver pushing the wheel further into the turn, already past the angle openpilot wants
+    angle = CS.out.steeringAngleDeg
+    turn_dir = math.copysign(1.0, angle)
+    return (CS.out.steeringPressed and CS.out.vEgoRaw < ASSIST_YIELD_MAX_SPEED and
+            abs(angle) > ASSIST_YIELD_MIN_ANGLE_DEG and
+            CS.out.steeringTorque * turn_dir > 0 and
+            angle * turn_dir > desired_angle * turn_dir)
+
+  def _update_torque(self, CS, actuators, desired_angle: float = 0.0):
     if not self.torque_active:
       self.apply_torque_last = 0
       self.toi_act_cmd = False
@@ -90,6 +106,9 @@ class ExternalController:
     v_ego = CS.out.vEgoRaw
     steer_max = round(float(np.interp(v_ego, CCP.STEER_MAX_LOOKUP[0], CCP.STEER_MAX_LOOKUP[1])))
     new_torque = int(round(float(actuators.torque) * steer_max))
+    # don't pull the wheel back against a driver tightening the turn, fade to 0 through the rate limiter
+    if self._driver_assisting_turn(CS, desired_angle) and new_torque * CS.out.steeringAngleDeg < 0:
+      new_torque = 0
     apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last,
                                                     CS.out.steeringTorque, CCP, steer_max)
 

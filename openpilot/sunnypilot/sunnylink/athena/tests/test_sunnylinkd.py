@@ -58,3 +58,27 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
     assert len(self.saved_params) == 1
     assert self.saved_params[0][0] == "SpeedLimitOffset"
     assert self.saved_params[0][1] == "10"
+
+
+class TestSaveParamsReal:
+  """The real decode path (no mock): sunnylink's map download sends OsmLocationTitle unencoded."""
+
+  def test_map_download_payload_is_saved(self):
+    from openpilot.common.params import Params
+    from openpilot.system.athena.rpc import dispatcher
+    payload = {"OsmLocationName": "VVM=", "OsmLocationTitle": "United States", "OsmLocal": "MQ==",
+               "OsmDbUpdatesCheck": "MQ==", "OsmStateName": "VFg=", "OsmStateTitle": "VGV4YXM="}
+    dispatcher["saveParams"](payload, False)  # through the RPC validator, as sunnylink calls it
+    p = Params()
+    assert p.get("OsmLocationName") == "US"
+    assert p.get("OsmLocationTitle") == "United States"  # plain text kept for a STRING param
+    assert p.get("OsmStateName") == "TX" and p.get("OsmStateTitle") == "Texas"
+    assert p.get_bool("OsmLocal") and p.get_bool("OsmDbUpdatesCheck")
+
+  def test_plain_text_for_a_non_text_param_is_skipped(self):
+    from openpilot.common.params import Params
+    p = Params()
+    p.put_bool("OsmLocal", False, block=True)
+    sunnylinkd.saveParams({"OsmLocal": "not base64!", "OsmStateName": "VFg="})
+    assert p.get_bool("OsmLocal") is False  # BOOL: skipped, not guessed
+    assert p.get("OsmStateName") == "TX"  # the rest of the save still lands
