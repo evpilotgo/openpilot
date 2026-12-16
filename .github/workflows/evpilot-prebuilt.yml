@@ -154,7 +154,8 @@ jobs:
           set -e
           cd $BUILD_DIR
           fail=0
-          for f in prebuilt openpilot/common/libparams_c.so openpilot/selfdrive/pandad/pandad openpilot/system/camerad/camerad \
+          [ -e prebuilt ] || { echo "::error::missing the prebuilt marker"; fail=1; }
+          for f in openpilot/common/libparams_c.so openpilot/selfdrive/pandad/pandad openpilot/system/camerad/camerad \
                    openpilot/system/loggerd/loggerd openpilot/system/loggerd/encoderd openpilot/system/loggerd/bootlog \
                    openpilot/selfdrive/locationd/models/generated/libcar.so openpilot/selfdrive/locationd/models/generated/libpose.so \
                    openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/c_generated_code/libacados_ocp_solver_long.so \
