@@ -9,6 +9,7 @@ import time
 from opendbc.car.structs import car
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_centering import LaneCentering, get_lane_centering
 from openpilot.system.webrtc import opview_slim
 from openpilot.system.webrtc.opview_nav import nav_destination
 
@@ -61,7 +62,9 @@ class CerealOutgoingMessageProxy:
     return {
       **(self._car or {"CarBrand": "", "CarFlags": 0}),
       **{k: self.params.get_bool(k) for k in ("IsMetric", "RoadNameToggle", "TrueVEgoUI", "ShowTurnSignals", "BlindSpot",
-                                              "LaneGuardEnabled", "NavigationEnabled")},
+                                              "NavigationEnabled")},
+      # RiView reads this flag; the setting is now LaneCentering (off / Blendful / Lane Guard)
+      "LaneGuardEnabled": get_lane_centering(self.params) == LaneCentering.lane_guard,
       "SpeedLimitMode": int(self.params.get("SpeedLimitMode", return_default=True) or 0),
       "NavDestination": nav_destination(self.params),  # {latitude, longitude} or None
     }
