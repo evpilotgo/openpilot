@@ -10,6 +10,7 @@ from pathlib import Path
 
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.layouts.settings.developer import DeveloperLayout
+from openpilot.selfdrive.ui.widgets.rivian_login import rivian_login_item
 from openpilot.common.hardware import PC
 from openpilot.common.hardware.hw import Paths
 from openpilot.system.ui.lib.application import gui_app
@@ -57,8 +58,10 @@ class DeveloperLayoutSP(DeveloperLayout):
 
     self.error_log_btn = button_item(tr("Error Log"), tr("VIEW"), tr("View the error log for sunnypilot crashes."), callback=self._on_error_log_clicked)
 
+    self.rivian_login = rivian_login_item()
+
     self.items: list = [self.show_advanced_controls, self.enable_github_runner_toggle, self.enable_copyparty_toggle, self.opview_toggle,
-                        self.prebuilt_toggle, self.error_log_btn,]
+                        self.prebuilt_toggle, self.error_log_btn, self.rivian_login,]
 
   @staticmethod
   def _on_prebuilt_toggled(state):
