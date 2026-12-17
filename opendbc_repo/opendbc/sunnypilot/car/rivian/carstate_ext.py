@@ -34,6 +34,7 @@ class CarStateExt:
     self.increase_counter = 0
     self.decrease_counter = 0
     self.stalk = 0
+    self.stalk_down_prev = False
     self.lkas_pending = False
     self.speed_limit = 0.  # m/s, last posted limit from the ACM's sign recognition
 
@@ -126,9 +127,27 @@ class CarStateExt:
       ret.leftBlindspot = cp_park.vl["BSM_BlindSpotIndicator_Fwd"]["BSM_BlindSpotIndicator_Left"] != 0
       ret.rightBlindspot = cp_park.vl["BSM_BlindSpotIndicator_Fwd"]["BSM_BlindSpotIndicator_Right"] != 0
 
+  def update_longitudinal_stock(self, ret: structs.CarState, cp: CANParser) -> None:
+    """set speed without the longitudinal harness: its steering wheel buttons aren't on the stock harness's buses, so the
+    gear stalk sets it, like AdventurePilot's stock-harness build. Engaging sets it to the current speed; each tap down
+    raises it to the current speed (never lowers it); to go slower, cancel and engage again. Without this it stays at
+    carstate's 145 km/h (90 mph)."""
+    # VDM_UserAdasRequest: 0=IDLE, 1=UP_1, 2=UP_2, 3=DOWN_1, 4=DOWN_2
+    stalk_down = int(cp.vl["VDM_AdasSts"]["VDM_UserAdasRequest"]) in (3, 4)
+    if not ret.cruiseState.enabled:
+      self.set_speed = ret.vEgoCluster
+    elif stalk_down and not self.stalk_down_prev:
+      self.set_speed = max(self.set_speed, ret.vEgoCluster)
+    self.stalk_down_prev = stalk_down
+
+    self.set_speed = max(MIN_SET_SPEED, min(self.set_speed, MAX_SET_SPEED))
+    ret.cruiseState.speed = self.set_speed
+
   def update_ext(self, ret: structs.CarState, can_parsers: dict[StrEnum, CANParser]) -> None:
     if self.CP_SP.flags & RivianFlagsSP.LONGITUDINAL_HARNESS_UPGRADE:
       self.update_longitudinal_upgrade(ret, can_parsers)
+    elif self.CP.openpilotLongitudinalControl:
+      self.update_longitudinal_stock(ret, can_parsers[Bus.pt])
 
     if self.CP_SP.flags & RivianFlagsSP.ENHANCED_MADS and (events := self.update_stalk(ret, can_parsers[Bus.pt])):
       ret.buttonEvents = [*(e.to_dict() for e in ret.buttonEvents), *events]  # copied, a capnp list is wiped on reassign
