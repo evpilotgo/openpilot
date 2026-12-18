@@ -298,8 +298,25 @@ def test_bridge_uses_chosen_vehicle(tmp_path):
   sess_path.write_text(json.dumps({"user_session_token": "T1", "vehicle_id": "V2"}))
   params = FakeParams()
   b = rb.Bridge(rb.load_session(str(sess_path)), params, lambda *a, **k: None,
-                rb.StatusFile(str(tmp_path / "status.json")), clock=lambda: NOW, sleep=lambda s: None)
+                rb.StatusFile(str(tmp_path / "status.json")), clock=lambda: NOW, wall=lambda: NOW, sleep=lambda s: None)
   assert json.loads(b.subscribe_msg())["payload"]["variables"]["vehicleId"] == "V2"
   feed(b.tracker, TRIP_INFO, trip_info(place(1.0, 1.0)))
   b.update()
   assert params.store.get("NavDestination")
+
+
+def test_bridge_times_itself_on_the_monotonic_clock_and_ages_frames_on_the_wall_clock(tmp_path):
+  from openpilot.selfdrive.navigation import rivian_bridge as rb
+  sess_path = tmp_path / "session.json"
+  sess_path.write_text(json.dumps({"user_session_token": "T1", "vehicle_id": "V1"}))
+  mono = [100.0]
+  b = rb.Bridge(rb.load_session(str(sess_path)), FakeParams(), lambda *a, **k: None,
+                rb.StatusFile(str(tmp_path / "status.json")), clock=lambda: mono[0], wall=lambda: NOW - 86400 * 365,
+                sleep=lambda s: mono.__setitem__(0, mono[0] + s))
+  b.wait(3)  # a wall clock a year behind (unset at boot) doesn't stretch the wait
+  assert mono[0] == pytest.approx(103.0)
+  # frames are aged on the wall clock: with it valid, a frame from now is fresh and sets the destination
+  b.wall = lambda: NOW
+  feed(b.tracker, TRIP_INFO, trip_info(place(1.0, 1.0)))
+  b.update()
+  assert b.writer.params.store.get("NavDestination")

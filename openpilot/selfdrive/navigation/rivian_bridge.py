@@ -38,6 +38,7 @@ CONNECTS_PER_HOUR = 20
 UNAUTHENTICATED = "Unauthenticated"
 RATE_LIMITED = "Rate limited"
 FORBIDDEN = 4403
+STATUS_WRITE_S = 30.0   # "last heard from Rivian" goes to flash at most this often
 
 
 def token_id(token: str) -> str:
@@ -70,7 +71,7 @@ class StatusFile:
 
   def update(self, **kw: Any) -> None:
     changed = any(self.data.get(k) != v for k, v in kw.items() if k != "last_frame_at")
-    stale = time.time() - self.data.get("updated_at", 0) > 30  # noqa: TID251 - wall-clock stamp shown to the user; one write per 30 s at most
+    stale = time.time() - self.data.get("updated_at", 0) > STATUS_WRITE_S  # noqa: TID251 - wall-clock stamp shown to the user
     self.data.update(kw)
     if changed or ("last_frame_at" in kw and stale):
       self.data["updated_at"] = time.time()  # noqa: TID251 - wall-clock stamp shown to the user
@@ -87,7 +88,10 @@ class StatusFile:
 class Bridge:
   def __init__(self, session: dict[str, Any], params: Any, log: Callable[..., None],
                status: StatusFile, ws_url: str = GRAPHQL_WEBSOCKET,
-               clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep) -> None:  # noqa: TID251 - the clock the bridge was drive-tested with
+               clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time,  # noqa: TID251 - see below
+               sleep: Callable[[float], None] = time.sleep) -> None:
+    # two clocks: [clock] times the bridge itself (deadlines, backoff, the connect limit) and can't jump; [wall] is
+    # compared with the epoch timestamps in Rivian's frames (the trip tracker's freshness checks) and shown to the user
     self.session = session
     self.tracker = TripTracker()
     self.writer = DestinationWriter(params)
@@ -95,6 +99,7 @@ class Bridge:
     self.status = status
     self.ws_url = ws_url
     self.clock = clock
+    self.wall = wall
     self.sleep = sleep
     self.sub_id = str(uuid.uuid4())
     self.connects: list[float] = []
@@ -104,8 +109,7 @@ class Bridge:
   # -- trip handling -----------------------------------------------------------
 
   def update(self) -> None:
-    now = self.clock()
-    self.tracker.tick(now)
+    self.tracker.tick(self.wall())
     target = self.tracker.target()
     change = self.writer.apply(target)
     if change:
@@ -148,7 +152,7 @@ class Bridge:
     if result is None:
       return
     rvm, decoded = result
-    now = self.clock()
+    now = self.wall()
     if rvm == TRIP_INFO:
       note = self.tracker.on_trip_info(decoded, now)
       if note:
@@ -250,14 +254,17 @@ class Bridge:
       self.update()     # keeps a pending cancel moving while offline
       self.sleep(min(1.0, max(end - self.clock(), 0)))
 
+  def idle(self, stop: Callable[[], bool]) -> None:
+    """Signed out by Rivian: never exit, or manager would restart us and we'd reconnect. A new sign-in applies next drive."""
+    while not stop():
+      self.wait(60)
+
   def run(self, stop: Callable[[], bool] = lambda: False) -> None:
     tid = token_id(self.session["user_session_token"])
     if read_status(self.status.path).get("signed_out_token") == tid:
       self.status.update(state="signed_out")
       self.log("rivian_bridge.signed_out_idle")
-      while not stop():
-        self.sleep(60)
-      return
+      return self.idle(stop)
     while not stop():
       now = self.clock()
       self.connects = [t for t in self.connects if now - t < 3600]
@@ -271,9 +278,7 @@ class Bridge:
       if outcome == "auth":
         self.status.update(state="signed_out", signed_out_token=tid)
         self.log("rivian_bridge.signed_out")
-        while not stop():   # never exit: manager would restart us and we'd reconnect
-          self.wait(60)
-        return
+        return self.idle(stop)
       if lasted > 300:
         self.attempt = 0
       delay = self.backoff(outcome)
