@@ -292,52 +292,14 @@ def test_switch_vehicle_keeps_token(tmp_path, monkeypatch):
   assert s["vehicle_name"] == "R2" and s["vehicle_id"] == "V2"
 
 
-def test_bridge_follows_vehicle_switch_and_new_sign_in(tmp_path):
+def test_bridge_uses_chosen_vehicle(tmp_path):
   from openpilot.selfdrive.navigation import rivian_bridge as rb
   sess_path = tmp_path / "session.json"
-  sess_path.write_text(json.dumps({"user_session_token": "T1", "vehicle_id": "V1"}))
-  clock = [NOW]
+  sess_path.write_text(json.dumps({"user_session_token": "T1", "vehicle_id": "V2"}))
   params = FakeParams()
-  logs = []
-  b = rb.Bridge(rb.load_session(str(sess_path)), params, lambda e, **kw: logs.append(e),
-                rb.StatusFile(str(tmp_path / "status.json")), clock=lambda: clock[0],
-                sleep=lambda s: clock.__setitem__(0, clock[0] + s), session_path=str(sess_path))
+  b = rb.Bridge(rb.load_session(str(sess_path)), params, lambda *a, **k: None,
+                rb.StatusFile(str(tmp_path / "status.json")), clock=lambda: NOW, sleep=lambda s: None)
+  assert json.loads(b.subscribe_msg())["payload"]["variables"]["vehicleId"] == "V2"
   feed(b.tracker, TRIP_INFO, trip_info(place(1.0, 1.0)))
   b.update()
   assert params.store.get("NavDestination")
-  # same session: nothing happens
-  clock[0] += 10
-  assert not b.session_changed()
-  # switch vehicle in the menu: old car's destination is cleared, new vehicle is used
-  sess_path.write_text(json.dumps({"user_session_token": "T1", "vehicle_id": "V2"}))
-  clock[0] += 10
-  assert b.session_changed()
-  assert b.session["vehicle_id"] == "V2" and json.loads(b.subscribe_msg())["payload"]["variables"]["vehicleId"] == "V2"
-  assert params.store.get("NavDestination") is None
-  # signed out by Rivian: idles, then wakes on a new sign-in
-  b.status.update(signed_out_token=rb.token_id("T1"))
-  sess_path.write_text(json.dumps({"user_session_token": "T2", "vehicle_id": "V2"}))
-  calls = []
-  def fake_connect():
-    calls.append(b.session["user_session_token"])
-    return "closed", 0.0
-  b.connect_once = fake_connect
-  b.run(stop=lambda: len(calls) >= 1)
-  assert calls == ["T2"] and "rivian_bridge.session_changed" in logs
-
-
-def test_recv_timeout_sleeps_until_something_is_due(tmp_path, monkeypatch):
-  from openpilot.selfdrive.navigation import rivian_bridge
-  monkeypatch.setattr(rivian_bridge, "IDLE_WAKE_S", 5.0)
-  clock = [1000.0]
-  b = rivian_bridge.Bridge({"vehicle_id": "V1", "user_session_token": "T"}, FakeParams(), lambda *a, **k: None,
-                           rivian_bridge.StatusFile(str(tmp_path / "status.json")), clock=lambda: clock[0],
-                           session_path=str(tmp_path / "session.json"))
-  assert b.recv_timeout(acked=False) == 1.0
-  assert b.recv_timeout(acked=True) == rivian_bridge.SESSION_CHECK_S   # next session check is 5 s out
-  clock[0] += 4.0
-  assert abs(b.recv_timeout(acked=True) - 1.0) < 1e-9
-  b.tracker.clear_at = clock[0] + 0.3      # a cancel waiting to be confirmed wakes it sooner
-  assert abs(b.recv_timeout(acked=True) - 0.3) < 1e-9
-  b.tracker.clear_at = clock[0] - 1        # overdue: tiny wait, never zero or negative
-  assert b.recv_timeout(acked=True) == 0.05

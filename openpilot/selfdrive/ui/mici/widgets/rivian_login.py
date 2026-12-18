@@ -2,7 +2,7 @@
 
 Not signed in: tap to sign in (email, password, then the 2FA code when Rivian asks).
 Signed in: tap for a small page with "vehicle" (pick which Rivian on the account the
-comma follows; a drive in progress switches within a few seconds) and "sign out".
+comma follows; takes effect the next time the car turns on) and "sign out".
 
 Network calls run on a thread. Only Rivian's session token is saved (see
 selfdrive/navigation/rivian_auth.py). The comma four keyboard has no hidden-password
@@ -124,7 +124,7 @@ class RivianLoginButtonMici(BigButton):
       self._show("rivian vehicle", rivian_auth.friendly_error(err))
       return
     self._refresh(force=True)
-    self._show("rivian vehicle", f"The comma now follows {vehicle.name}.")
+    self._show("rivian vehicle", f"The comma will follow {vehicle.name} the next time the car turns on.")
 
   # ---- sign in ----
 
