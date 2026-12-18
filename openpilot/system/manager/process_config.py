@@ -76,6 +76,10 @@ def streaming(started: bool, params: Params, CP: car.CarParams) -> bool:
   # livestream, or opview on the local network while driving
   return livestream(started, params, CP) or (started and params.get_bool("OpviewEnabled"))
 
+def opview(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # the RiView web app is served on and offroad, so a phone can open it before the drive
+  return params.get_bool("OpviewEnabled")
+
 def use_copyparty(started, params, CP: car.CarParams) -> bool:
   return bool(params.get_bool("EnableCopyparty"))
 
@@ -167,6 +171,7 @@ procs = [
   # debug procs
   NativeProcess("bridge", "openpilot/cereal/messaging", ["./bridge"], notcar),
   PythonProcess("webrtcd", "openpilot.system.webrtc.webrtcd", or_(streaming, notcar)),
+  PythonProcess("opview_web", "openpilot.system.webrtc.opview_web", opview),
   PythonProcess("joystick", "openpilot.tools.joystick.joystick_control", and_(joystick, iscar)),
 
   # sunnylink <3

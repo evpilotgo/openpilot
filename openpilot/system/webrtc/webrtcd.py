@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import re
 import socket
 import time
 import argparse
@@ -43,6 +44,28 @@ def _default_route_ip() -> str | None:
     s.close()
 
 
+# RTP header extension asking the viewer for no playout delay: each frame is shown as soon as it is decoded
+PLAYOUT_DELAY_URI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
+
+
+def playout_delay_id(offer_sdp: str) -> int | None:
+  """the id the viewer offered for the playout-delay extension; only one-byte header ids (1-14) can be sent"""
+  m = re.search(r"^a=extmap:(\d+)(?:/\w+)? " + re.escape(PLAYOUT_DELAY_URI) + r"\s*$", offer_sdp, re.MULTILINE)
+  return int(m.group(1)) if m and 1 <= int(m.group(1)) <= 14 else None
+
+
+def with_playout_delay(answer_sdp: str, ext_id: int) -> str:
+  """the answer with the extension accepted in each video section (after its a=mid line)"""
+  out, video = [], False
+  for line in answer_sdp.split("\r\n"):
+    out.append(line)
+    if line.startswith("m="):
+      video = line.startswith("m=video")
+    elif video and line.startswith("a=mid:"):
+      out.append(f"a=extmap:{ext_id} {PLAYOUT_DELAY_URI}")
+  return "\r\n".join(out)
+
+
 class StreamSession:
   shared_pub_master = DynamicPubMaster([])
 
@@ -54,6 +77,7 @@ class StreamSession:
     self.is_body = "testJoystick" in body.bridge_services_in
 
     builder = WebRTCAnswerBuilder(body.sdp, bind_address=_default_route_ip())
+    self.offer_sdp = body.sdp
 
     # create video tracks and add to sdp
     from openpilot.system.webrtc.device.video import LiveStreamVideoStreamTrack
@@ -103,7 +127,15 @@ class StreamSession:
     await self.post_run_cleanup()
 
   async def get_answer(self):
-    return await self.stream.start()
+    answer = await self.stream.start()
+    # opview: the viewer shows each frame as soon as it is decoded, instead of holding frames back to smooth Wi-Fi jitter
+    ext_id = playout_delay_id(self.offer_sdp) if self.opview else None
+    if ext_id is not None:
+      for _, _, rtp_config in self.stream._track_state:
+        rtp_config.playout_delay_id = ext_id
+        rtp_config.playout_delay_min = rtp_config.playout_delay_max = 0
+      answer.sdp = with_playout_delay(answer.sdp, ext_id)
+    return answer
 
   def message_handler(self, message: bytes | str):
     try:
