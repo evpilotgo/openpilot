@@ -75,8 +75,8 @@ class RiViewDialog(Widget):
     y = self._render_steps(rl.Rectangle(content.x, y, left_width, content.height))
 
     # the downloaded app's version, or how the download went, then the button
-    status = self._installer.status or (tr("RiView isn't downloaded yet") if self._version is None
-                                        else tr("RiView {} is on this comma").format(self._version).replace("  ", " "))
+    status = self._installer.status or (tr("RiView isn't downloaded yet") if self._version is None else
+                                        tr("RiView {} is on this comma").format(self._version) if self._version else tr("RiView is on this comma"))
     status_font = gui_app.font(FontWeight.NORMAL)
     status_lines = wrap_text(status_font, status, 40, left_width)
     rl.draw_text_ex(status_font, "\n".join(status_lines), rl.Vector2(content.x, y + 10), 40, 0.0, rl.Color(70, 70, 70, 255))

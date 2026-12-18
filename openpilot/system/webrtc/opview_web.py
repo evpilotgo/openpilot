@@ -53,12 +53,17 @@ def tls_files(web_dir: str = WEB_DIR) -> tuple[str, str]:
   """(cert, key) of the https certificate, made on first use; kept outside web_root so install() never deletes it"""
   tls = os.path.join(web_dir, "tls")
   cert, key = os.path.join(tls, "cert.pem"), os.path.join(tls, "key.pem")
-  if os.path.isfile(cert) and os.path.isfile(key):
-    return cert, key  # a new certificate would make every phone trust it again
   from cryptography import x509
   from cryptography.hazmat.primitives import hashes, serialization
   from cryptography.hazmat.primitives.asymmetric import ec
   from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+  if os.path.isfile(cert) and os.path.isfile(key):
+    try:  # keep it (a new one means trusting it again on every phone), unless it's from before the name constraint
+      x509.load_pem_x509_certificate(open(cert, "rb").read()).extensions.get_extension_for_class(x509.NameConstraints)
+      return cert, key
+    except (ValueError, x509.ExtensionNotFound):
+      pass
 
   # a certificate dated by a wrong boot clock would never be valid: wait for network or GPS time
   while not system_time_valid():
@@ -67,11 +72,13 @@ def tls_files(web_dir: str = WEB_DIR) -> tuple[str, str]:
   pk = ec.generate_private_key(ec.SECP256R1())
   name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"RiView on {host}")])
   now = datetime.datetime.now(datetime.UTC)
-  # iOS trusts a self-signed root only as a CA, and rejects a server certificate valid for more than 825 days
+  # iOS trusts a self-signed root only as a CA, and rejects a server certificate valid for more than 825 days.
+  # A trusted CA could vouch for any website: the name constraint and path length limit it to this comma's own name.
   # shortcut: no renewal; after 800 days delete <dir>/tls and re-trust the new cert on each phone, upgrade if that bites
   crt = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(pk.public_key())
          .serial_number(x509.random_serial_number()).not_valid_before(now).not_valid_after(now + datetime.timedelta(days=800))
-         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+         .add_extension(x509.NameConstraints(permitted_subtrees=[x509.DNSName(f"{host}.local")], excluded_subtrees=None), critical=True)
          .add_extension(x509.KeyUsage(digital_signature=True, key_cert_sign=True, content_commitment=False, key_encipherment=False,
                                       data_encipherment=False, key_agreement=False, crl_sign=False, encipher_only=False,
                                       decipher_only=False), critical=True)
@@ -134,15 +141,8 @@ def install(zip_url: str, web_dir: str = WEB_DIR, timeout: float = 120) -> None:
   shutil.rmtree(old, ignore_errors=True)
 
 
-def install_latest(web_dir: str = WEB_DIR) -> str:
-  """download RiView's latest web app; returns its release tag"""
-  tag, url = latest_release()
-  install(url, web_dir)
-  return tag
-
-
 class Installer:
-  """install_latest() in the background, for a settings screen: [status] is what to show while it runs and after"""
+  """downloads RiView's latest web app in the background, for a settings screen: [status] is what to show while it runs and after"""
   def __init__(self, web_dir: str = WEB_DIR):
     self.web_dir = web_dir
     self.busy = False
@@ -156,7 +156,9 @@ class Installer:
 
   def _run(self) -> None:
     try:
-      self.status = f"Downloaded RiView {install_latest(self.web_dir)}"
+      tag, url = latest_release()
+      install(url, self.web_dir)
+      self.status = f"Downloaded RiView {tag}"
     except Exception as e:  # shown on the comma's screen: no internet, no release, a bad zip
       self.status = f"Download failed: {e}"
     finally:
@@ -167,7 +169,7 @@ def local_ip() -> str | None:
   """the comma's address on its network (Wi-Fi or a phone's hotspot), None if it has none"""
   try:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-      s.connect(("8.8.8.8", 80))  # UDP: picks the route, sends nothing
+      s.connect(("8.8.8.8", 53))  # UDP: picks the route, sends nothing
       return s.getsockname()[0]
   except OSError:
     return None

@@ -1,3 +1,4 @@
+import datetime
 import functools
 import io
 import json
@@ -115,6 +116,10 @@ def test_makes_a_certificate_iphones_trust_and_keeps_it(tmp_path):
   crt = x509.load_pem_x509_certificate(open(cert, "rb").read())
   assert crt.subject.rfc4514_string() == f"CN=RiView on {socket.gethostname()}" and crt.issuer == crt.subject
   assert crt.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+  assert crt.extensions.get_extension_for_class(x509.BasicConstraints).value.path_length == 0  # signs nothing else
+  # vouches only for this comma's own name, not any website
+  assert crt.extensions.get_extension_for_class(x509.NameConstraints).value.permitted_subtrees == \
+    [x509.DNSName(f"{socket.gethostname()}.local")]
   assert crt.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName) == \
     [f"{socket.gethostname()}.local"]
   assert (crt.not_valid_after_utc - crt.not_valid_before_utc).days <= 825
@@ -122,6 +127,24 @@ def test_makes_a_certificate_iphones_trust_and_keeps_it(tmp_path):
   before = open(cert, "rb").read()
   assert opview_web.tls_files(web_dir) == (cert, key)
   assert open(cert, "rb").read() == before
+
+
+def test_replaces_a_certificate_without_the_name_constraint(tmp_path):
+  from cryptography import x509
+  from cryptography.hazmat.primitives import hashes, serialization
+  from cryptography.hazmat.primitives.asymmetric import ec
+  web_dir = str(tmp_path / "opview-web")
+  cert, _ = opview_web.tls_files(web_dir)
+  pk = ec.generate_private_key(ec.SECP256R1())
+  name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "old")])
+  now = datetime.datetime.now(datetime.UTC)
+  old = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(pk.public_key()).serial_number(1)
+         .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
+         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True).sign(pk, hashes.SHA256()))
+  open(cert, "wb").write(old.public_bytes(serialization.Encoding.PEM))
+  opview_web.tls_files(web_dir)
+  crt = x509.load_pem_x509_certificate(open(cert, "rb").read())
+  assert crt.extensions.get_extension_for_class(x509.NameConstraints)
 
 
 def test_serves_the_app_on_https_and_the_setup_page_on_http(tmp_path):
