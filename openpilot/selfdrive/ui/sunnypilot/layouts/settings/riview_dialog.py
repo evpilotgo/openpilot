@@ -92,8 +92,8 @@ class RiViewDialog(Widget):
   def _render_steps(self, rect: rl.Rectangle) -> float:
     steps = [
       tr("Put your phone on the same Wi-Fi or hotspot as this comma"),
-      tr("Scan the code, then in Safari: Share > Add to Home Screen"),
-      tr("Turn the car on: RiView connects by itself"),
+      tr("Scan the code and install the certificate it offers"),
+      tr("Install it, trust it in About > Certificate Trust Settings, then open RiView and Add to Home Screen"),
     ]
     font = gui_app.font(FontWeight.BOLD)
     y = rect.y
