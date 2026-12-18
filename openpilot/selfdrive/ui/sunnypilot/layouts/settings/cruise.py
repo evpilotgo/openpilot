@@ -62,6 +62,12 @@ class CruiseLayout(Widget):
       description=tr("Lets the car speed up toward the set speed when only the driving model holds it back. Works above 5 mph."),
       param="SetSpeedAssist")
 
+    self.follow_buffer_toggle = toggle_item_sp(
+      title=tr("Closer Following Gap"),
+      description=tr("openpilot keeps 20 ft on top of the follow time at every speed. With this on, it stops 10 ft behind the car ahead " +
+                     "and the extra gap fades out by 45 mph, so highway following is the plain follow time."),
+      param="FollowBufferReduced")
+
     self.custom_acc_toggle = toggle_item_sp(
       title=tr("Custom ACC Speed Increments"),
       description="",
@@ -92,6 +98,7 @@ class CruiseLayout(Widget):
       self.scc_v_toggle,
       self.scc_m_toggle,
       self.ssa_toggle,
+      self.follow_buffer_toggle,
       self.custom_acc_toggle,
       self.custom_acc_short_increment,
       self.custom_acc_long_increment,
@@ -147,6 +154,7 @@ class CruiseLayout(Widget):
         self.scc_v_toggle.action_item.set_enabled(True)
         self.scc_m_toggle.action_item.set_enabled(True)
         self.ssa_toggle.action_item.set_enabled(has_long)
+        self.follow_buffer_toggle.action_item.set_enabled(has_long)
       else:
         ui_state.params.remove("CustomAccIncrementsEnabled")
         ui_state.params.remove("SmartCruiseControlVision")
@@ -155,6 +163,7 @@ class CruiseLayout(Widget):
         self.scc_v_toggle.action_item.set_enabled(False)
         self.scc_m_toggle.action_item.set_enabled(False)
         self.ssa_toggle.action_item.set_enabled(False)
+        self.follow_buffer_toggle.action_item.set_enabled(False)
 
     else:
       has_icbm = has_long = False
