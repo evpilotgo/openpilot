@@ -38,9 +38,6 @@ CONNECTS_PER_HOUR = 20
 UNAUTHENTICATED = "Unauthenticated"
 RATE_LIMITED = "Rate limited"
 FORBIDDEN = 4403
-SESSION_CHECK_S = 5.0        # how often a running drive looks for a vehicle switch or new sign-in
-IDLE_WAKE_S = 1.0            # with nothing pending, the socket loop wakes at least this often
-FRAME_TIME_WRITE_S = 30.0    # "last heard from Rivian" goes to flash at most this often
 
 
 def token_id(token: str) -> str:
@@ -73,7 +70,7 @@ class StatusFile:
 
   def update(self, **kw: Any) -> None:
     changed = any(self.data.get(k) != v for k, v in kw.items() if k != "last_frame_at")
-    stale = time.time() - self.data.get("updated_at", 0) > FRAME_TIME_WRITE_S  # noqa: TID251 - wall-clock stamp shown to the user
+    stale = time.time() - self.data.get("updated_at", 0) > 30  # noqa: TID251 - wall-clock stamp shown to the user; one write per 30 s at most
     self.data.update(kw)
     if changed or ("last_frame_at" in kw and stale):
       self.data["updated_at"] = time.time()  # noqa: TID251 - wall-clock stamp shown to the user
@@ -90,10 +87,8 @@ class StatusFile:
 class Bridge:
   def __init__(self, session: dict[str, Any], params: Any, log: Callable[..., None],
                status: StatusFile, ws_url: str = GRAPHQL_WEBSOCKET,
-               clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
-               session_path: str = SESSION_FILE) -> None:
+               clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep) -> None:  # noqa: TID251 - the clock the bridge was drive-tested with
     self.session = session
-    self.session_path = session_path
     self.tracker = TripTracker()
     self.writer = DestinationWriter(params)
     self.log = log
@@ -105,37 +100,6 @@ class Bridge:
     self.connects: list[float] = []
     self.attempt = 0
     self.last_desc: str | None = None
-    self.next_session_check = clock() + SESSION_CHECK_S
-    try:
-      self.session_mtime: int | None = os.stat(session_path).st_mtime_ns
-    except OSError:
-      self.session_mtime = None
-
-  # -- session ----------------------------------------------------------------
-
-  def session_changed(self) -> bool:
-    """Picks up a vehicle switch or a new sign-in from the Developer menu mid-drive."""
-    now = self.clock()
-    if now < self.next_session_check:
-      return False
-    self.next_session_check = now + SESSION_CHECK_S
-    try:
-      mtime = os.stat(self.session_path).st_mtime_ns
-    except OSError:
-      mtime = None
-    if mtime == self.session_mtime:
-      return False
-    self.session_mtime = mtime
-    new = load_session(self.session_path)
-    if new is None or (new["vehicle_id"], new["user_session_token"]) == \
-       (self.session["vehicle_id"], self.session["user_session_token"]):
-      return False
-    self.session = new
-    self.tracker = TripTracker()
-    self.last_desc = None
-    self.update()     # clears the old vehicle's destination if the comma still has it
-    self.log("rivian_bridge.session_changed")
-    return True
 
   # -- trip handling -----------------------------------------------------------
 
@@ -191,7 +155,7 @@ class Bridge:
         self.log("rivian_bridge.skipped", note=note)
     else:
       self.tracker.on_progress(decoded, now)
-    self.status.update(last_frame_at=time.time())  # noqa: TID251 - wall-clock stamp shown to the user
+    self.status.update(last_frame_at=now)
     self.update()
 
   # -- connection --------------------------------------------------------------
@@ -224,7 +188,6 @@ class Bridge:
         if not acked and now > deadline:
           self.log("rivian_bridge.no_ack")
           return "error", 0.0
-        ws.settimeout(self.recv_timeout(acked))
         try:
           opcode, data = ws.recv_data(control_frame=True)
         except websocket.WebSocketTimeoutException:
@@ -263,8 +226,6 @@ class Bridge:
           ws.send(self.subscribe_msg())   # Rivian replays the latest frames on subscribe
           last_rx = self.clock()
         self.update()
-        if self.session_changed():
-          return "switched", (self.clock() - started) if acked else 0.0
     except Exception as err:
       self.log("rivian_bridge.connection_lost", error=type(err).__name__)
       return "error", (self.clock() - started) if acked else 0.0
@@ -273,16 +234,6 @@ class Bridge:
         ws.close()
       except Exception:
         pass
-
-  def recv_timeout(self, acked: bool) -> float:
-    """How long the socket may sleep: until the next thing that needs a look, at most IDLE_WAKE_S."""
-    if not acked:
-      return 1.0
-    now = self.clock()
-    wake = min(self.next_session_check, now + IDLE_WAKE_S)
-    if self.tracker.clear_at is not None:
-      wake = min(wake, self.tracker.clear_at)
-    return min(max(wake - now, 0.05), IDLE_WAKE_S)
 
   def backoff(self, outcome: str) -> float:
     if outcome == "rate_limited":
@@ -297,25 +248,17 @@ class Bridge:
     end = self.clock() + seconds
     while self.clock() < end:
       self.update()     # keeps a pending cancel moving while offline
-      if self.session_changed():
-        return
       self.sleep(min(1.0, max(end - self.clock(), 0)))
 
-  def idle(self, stop: Callable[[], bool]) -> None:
-    """Signed out by Rivian: never exit (manager would restart us and we'd reconnect).
-    Wakes up when the Developer menu saves a new sign-in."""
-    current = self.session
-    while not stop() and self.session is current:
-      self.wait(60)
-
   def run(self, stop: Callable[[], bool] = lambda: False) -> None:
+    tid = token_id(self.session["user_session_token"])
+    if read_status(self.status.path).get("signed_out_token") == tid:
+      self.status.update(state="signed_out")
+      self.log("rivian_bridge.signed_out_idle")
+      while not stop():
+        self.sleep(60)
+      return
     while not stop():
-      tid = token_id(self.session["user_session_token"])
-      if read_status(self.status.path).get("signed_out_token") == tid:
-        self.status.update(state="signed_out")
-        self.log("rivian_bridge.signed_out_idle")
-        self.idle(stop)
-        continue
       now = self.clock()
       self.connects = [t for t in self.connects if now - t < 3600]
       if len(self.connects) >= CONNECTS_PER_HOUR:
@@ -325,13 +268,12 @@ class Bridge:
       self.connects.append(now)
       self.status.update(state="connecting", connects_last_hour=len(self.connects))
       outcome, lasted = self.connect_once()
-      if outcome == "switched":
-        self.attempt = 0
-        continue
       if outcome == "auth":
         self.status.update(state="signed_out", signed_out_token=tid)
         self.log("rivian_bridge.signed_out")
-        continue      # the top of the loop idles until a new sign-in
+        while not stop():   # never exit: manager would restart us and we'd reconnect
+          self.wait(60)
+        return
       if lasted > 300:
         self.attempt = 0
       delay = self.backoff(outcome)

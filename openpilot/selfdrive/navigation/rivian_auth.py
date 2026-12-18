@@ -177,7 +177,7 @@ def account_vehicles(http: Any = None) -> list[Vehicle]:
 
 
 def set_vehicle(vehicle: Vehicle) -> None:
-  """Switch which vehicle the comma follows. A running drive picks it up within seconds."""
+  """Switch which vehicle the comma follows. Takes effect the next time the car turns on."""
   sess = _read_session()
   if not sess.get("user_session_token"):
     raise RivianError("SESSION_EXPIRED")
