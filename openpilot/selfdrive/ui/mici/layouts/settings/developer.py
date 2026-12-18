@@ -90,7 +90,7 @@ class DeveloperLayoutMici(NavScroller):
     self._debug_mode_toggle = BigParamControl("ui debug mode", "ShowDebugInfo",
                                               toggle_callback=lambda checked: (gui_app.set_show_touches(checked), gui_app.set_show_fps(checked)),
                                               description="Show touch locations and the UI frame rate.")
-    self._opview_toggle = BigParamControl("opview streaming", "OpviewEnabled")  # takes effect the next time the car is turned on
+    self._opview_toggle = BigParamControl("riview streaming", "OpviewEnabled")  # takes effect the next time the car is turned on
     self._riview_btn = BigButton("riview on\nyour phone", "scan to open", gui_app.texture("icons_mici/settings/device/phone.png", 85, 64))
     self._riview_btn.set_click_callback(lambda: gui_app.push_widget(RiViewPageMici()))
     self._riview_btn.set_visible(lambda: ui_state.params.get_bool("OpviewEnabled"))

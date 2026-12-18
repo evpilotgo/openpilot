@@ -50,8 +50,8 @@ class DeveloperLayoutSP(DeveloperLayout):
                                                      "and even make some edits on some files from your browser. " +
                                                      "Requires you to connect to your comma locally via its IP address."), param="EnableCopyparty")
 
-    self.opview_toggle = toggle_item_sp(tr("opview Screen Streaming"),
-                                        tr("Lets the opview app on a phone or head unit on the same network show the road camera " +
+    self.opview_toggle = toggle_item_sp(tr("RiView Screen Streaming"),
+                                        tr("Lets the RiView app on a phone or head unit on the same network show the road camera " +
                                            "and driving display while driving. Anyone on that network can view the stream while this is on. " +
                                            "Takes effect the next time the car is turned on."), param="OpviewEnabled")
 
