@@ -27,8 +27,10 @@ class RiViewPageMici(NavScroller):
       intro = [GreyBigButton("no network", "connect this comma to wi-fi or a phone's hotspot", phone)]
     self._scroller.add_widgets([
       *intro,
-      GreyBigButton("", "scan with your phone on the same wi-fi or hotspot, then in safari: share > add to home screen."),
-      GreyBigButton("", "riview connects by itself once the car is on."),
+      GreyBigButton("", "scan with your phone on the same wi-fi or hotspot, then install the certificate it offers."),
+      GreyBigButton("", "install it in settings > general > vpn & device management."),
+      GreyBigButton("", "then trust it in settings > general > about > certificate trust settings."),
+      GreyBigButton("", "open riview from that page, then share > add to home screen."),
       self._download,
     ])
 

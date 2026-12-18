@@ -2,6 +2,8 @@ import functools
 import io
 import json
 import os
+import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -101,6 +103,57 @@ def test_serves_the_app_or_says_it_is_missing(tmp_path):
 
 def test_app_url():
   assert opview_web.app_url("192.168.1.20") == "http://192.168.1.20:5050"
+  assert opview_web.secure_url() == f"https://{socket.gethostname()}.local:5443"
+
+
+def test_makes_a_certificate_iphones_trust_and_keeps_it(tmp_path):
+  from cryptography import x509
+  web_dir = str(tmp_path / "opview-web")
+  cert, key = opview_web.tls_files(web_dir)
+  assert not cert.startswith(opview_web.web_root(web_dir))  # install() swaps web_root whole
+  assert os.stat(key).st_mode & 0o777 == 0o600
+  crt = x509.load_pem_x509_certificate(open(cert, "rb").read())
+  assert crt.subject.rfc4514_string() == f"CN=RiView on {socket.gethostname()}" and crt.issuer == crt.subject
+  assert crt.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+  assert crt.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName) == \
+    [f"{socket.gethostname()}.local"]
+  assert (crt.not_valid_after_utc - crt.not_valid_before_utc).days <= 825
+
+  before = open(cert, "rb").read()
+  assert opview_web.tls_files(web_dir) == (cert, key)
+  assert open(cert, "rb").read() == before
+
+
+def test_serves_the_app_on_https_and_the_setup_page_on_http(tmp_path):
+  root = tmp_path / "web"
+  root.mkdir()
+  (root / "index.html").write_text("riview")
+  cert, key = opview_web.tls_files(str(tmp_path))
+  ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+  ctx.load_cert_chain(cert, key)
+  https = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(opview_web.Handler, directory=str(root)))
+  https.socket = ctx.wrap_socket(https.socket, server_side=True, do_handshake_on_connect=False)
+  setup = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(opview_web.SetupHandler, cert=cert))
+  for server in (https, setup):
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+  client = ssl.create_default_context(cafile=cert)
+  client.check_hostname = False  # the certificate names <host>.local, the test connects to 127.0.0.1
+  base = f"http://127.0.0.1:{setup.server_address[1]}"
+  try:
+    with urllib.request.urlopen(f"https://127.0.0.1:{https.server_address[1]}/", context=client) as resp:
+      assert resp.read() == b"riview"
+
+    with urllib.request.urlopen(f"{base}/riview.cer") as resp:
+      assert resp.headers["Content-Type"] == "application/x-x509-ca-cert"
+      assert resp.read() == ssl.PEM_cert_to_DER_cert(open(cert).read())
+
+    with urllib.request.urlopen(f"{base}/") as resp:
+      page = resp.read().decode()
+      assert resp.headers["Cache-Control"] == "no-cache"
+    assert "href='/riview.cer'" in page and f"href='{opview_web.secure_url()}'" in page
+  finally:
+    https.shutdown()
+    setup.shutdown()
 
 
 def test_installer_reports_how_the_download_went(tmp_path, served, monkeypatch):
