@@ -1,8 +1,8 @@
 """Rivian navigation feed: protocol constants, a tiny protobuf decoder and the trip logic.
 
 No openpilot imports and no third-party packages, so it can be tested anywhere and
-needs nothing installed on the comma. Used by rivian_bridge.py (the onroad process)
-and rivian_setup.py (sign-in over SSH).
+needs nothing installed on the comma. Used by rivian_bridge.py (the onroad process),
+rivian_auth.py (Developer menu sign-in), and rivian_setup.py (SSH fallback).
 
 Schema: Rivian's unofficial "Parallax" navigation topics, as reverse-engineered by
 rivian-python-client 2.9.1 (rivian/parallax/proto/navigation.proto). Field numbers:
@@ -19,11 +19,13 @@ rivian-python-client 2.9.1 (rivian/parallax/proto/navigation.proto). Field numbe
 from __future__ import annotations
 
 import base64
+import math
 import os
 import struct
-from dataclasses import dataclass
-from typing import Any
 from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import datetime, UTC
+from typing import Any
 
 RIVIAN_DIR = os.environ.get("RIVIAN_DIR", "/data/rivian")
 SESSION_FILE = os.path.join(RIVIAN_DIR, "session.json")
@@ -48,8 +50,9 @@ SUBSCRIPTION_QUERY = ("subscription ParallaxMessages($vehicleId: String!, $rvms:
                       "parallaxMessages(vehicleId: $vehicleId, rvms: $rvms) { payload timestamp rvm } }")
 
 CLEAR_DELAY = 5.0            # empty trip_info then stops within this = a change, not a cancel
-FRESH_EMPTY = 120.0          # an empty trip_info older than this never clears anything
 MAX_TRIP_AGE = 12 * 3600.0   # a trip_info with stops older than this is ignored
+FRESH_EMPTY = MAX_TRIP_AGE   # an empty trip_info replayed after a reconnect still ends the trip
+FUTURE_SLACK = 60.0          # a frame stamped further ahead than this only advances ordering to now + this
 MAX_PROGRESS_AGE = 600.0
 SANE_EPOCH = 1_700_000_000   # before this the clock isn't set yet; skip age checks
 
@@ -108,12 +111,19 @@ def _double(wt: int, val: Any) -> float | None:
 
 
 def _int32(val: int) -> int:
-  val &= 0xFFFFFFFFFFFFFFFF
-  return val - (1 << 64) if val >= 1 << 63 else val
+  val &= 0xFFFFFFFF
+  return val - (1 << 32) if val >= 1 << 31 else val
 
 
 def _text(wt: int, val: Any) -> str | None:
   return val.decode("utf-8", "replace") if wt == 2 else None
+
+
+def _valid_coords(lat: float | None, lon: float | None) -> bool:
+  return (lat is not None and lon is not None and
+          math.isfinite(lat) and math.isfinite(lon) and
+          -90 <= lat <= 90 and -180 <= lon <= 180 and
+          not (lat == 0 and lon == 0))
 
 
 def _geo(buf: bytes) -> tuple[float | None, float | None]:
@@ -128,7 +138,7 @@ def _geo(buf: bytes) -> tuple[float | None, float | None]:
 
 def _place(buf: bytes) -> dict[str, Any]:
   out: dict[str, Any] = {"type": "place", "status": _STATUS[0]}
-  snapped = (None, None)
+  snapped: tuple[float | None, float | None] = (None, None)
   for num, wt, val in _fields(buf):
     if num == 1 and wt == 2:
       lat, lon = _geo(val)
@@ -144,10 +154,12 @@ def _place(buf: bytes) -> dict[str, Any]:
       out["name"] = _text(wt, val)
     elif num == 5:
       out["placeId"] = _text(wt, val)
-  # Like rivian-python-client: only keep the road-snapped point when it differs
-  if snapped[0] is not None and snapped[1] is not None:
-    if abs(snapped[0] - out.get("latitude", snapped[0])) > 1e-5 or abs(snapped[1] - out.get("longitude", snapped[1])) > 1e-5:
-      out["snappedLatitude"], out["snappedLongitude"] = snapped
+  # Like rivian-python-client: only keep a valid road-snapped point when it differs (or raw coords are absent)
+  if _valid_coords(snapped[0], snapped[1]):
+    slat, slon = float(snapped[0]), float(snapped[1])  # type: ignore[arg-type]
+    if ("latitude" not in out or "longitude" not in out or
+        abs(slat - out["latitude"]) > 1e-5 or abs(slon - out["longitude"]) > 1e-5):
+      out["snappedLatitude"], out["snappedLongitude"] = slat, slon
   return out
 
 
@@ -199,6 +211,26 @@ def decode_trip_progress(raw: bytes) -> dict[str, Any]:
   return out
 
 
+def _parse_ts(ts: Any) -> float | None:
+  if ts is None or isinstance(ts, bool):
+    return None
+  try:
+    val = float(ts) / 1000.0
+    return val if math.isfinite(val) else None
+  except (TypeError, ValueError):
+    pass
+  if isinstance(ts, str):
+    try:
+      dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+      if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+      val = dt.timestamp()
+      return val if math.isfinite(val) else None
+    except ValueError:
+      return None
+  return None
+
+
 def decode_frame(message: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
   """A parallaxMessages item {payload, timestamp, rvm} -> (rvm, decoded) with
   decoded["timestamp"] in epoch seconds. None for other topics. Raises DecodeError."""
@@ -210,11 +242,7 @@ def decode_frame(message: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
   except Exception as err:
     raise DecodeError("bad base64") from err
   decoded = decode_trip_info(raw) if rvm == TRIP_INFO else decode_trip_progress(raw)
-  ts = message.get("timestamp")
-  try:
-    decoded["timestamp"] = float(ts) / 1000.0 if ts is not None else None
-  except (TypeError, ValueError):
-    decoded["timestamp"] = None
+  decoded["timestamp"] = _parse_ts(message.get("timestamp"))
   return rvm, decoded
 
 
@@ -228,10 +256,12 @@ class Target:
   label: str         # never logged (location data); shown only in the SSH tool
   index: int
   count: int
+  trip_id: str | None = None
 
   @property
   def key(self) -> tuple:
-    return (self.kind, round(self.latitude, 5), round(self.longitude, 5))
+    base = (self.kind, round(self.latitude, 5), round(self.longitude, 5))
+    return (*base, self.trip_id) if self.trip_id else base
 
   def describe(self) -> str:
     """Log-safe: no name, no coordinates."""
@@ -245,11 +275,9 @@ def stop_coords(stop: dict[str, Any]) -> tuple[float, float] | None:
     lon = stop.get("snappedLongitude", stop.get("longitude"))
   else:
     lat, lon = stop.get("latitude"), stop.get("longitude")
-  if lat is None or lon is None:
+  if not _valid_coords(lat, lon):
     return None
-  if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
-    return None
-  return float(lat), float(lon)
+  return float(lat), float(lon)  # type: ignore[arg-type]
 
 
 class TripTracker:
@@ -264,7 +292,9 @@ class TripTracker:
     self.stops: list[dict[str, Any]] = []
     self.next_index: int | None = None
     self.clear_at: float | None = None
+    self.trip_id: str | None = None
     self.last_ts: dict[str, float] = {}
+    self._pending_progress: tuple[int, float | None] | None = None
 
   @staticmethod
   def _age(ts: float | None, now: float) -> float:
@@ -273,33 +303,55 @@ class TripTracker:
     return now - ts
 
   def _out_of_order(self, topic: str, ts: float | None) -> bool:
+    """Read-only: a frame older than the last one used on this topic."""
     if ts is None:
       return False
     last = self.last_ts.get(topic)
-    if last is not None and ts < last:
-      return True
-    self.last_ts[topic] = ts
-    return False
+    return last is not None and ts < last
+
+  def _record(self, topic: str, ts: float | None, now: float) -> None:
+    """Called only for frames that were used, so a skipped frame never blocks later ones."""
+    if ts is None:
+      return
+    clamped = min(ts, now + FUTURE_SLACK) if now >= SANE_EPOCH else ts
+    prev = self.last_ts.get(topic)
+    self.last_ts[topic] = max(prev, clamped) if prev is not None else clamped
 
   def on_trip_info(self, decoded: dict[str, Any], now: float) -> str | None:
     """Returns a log-safe note when a frame is skipped."""
     ts = decoded.get("timestamp")
     if self._out_of_order(TRIP_INFO, ts):
       return "skipped an out-of-order trip_info"
-    stops = [w for w in decoded.get("waypoints") or []
+    raw_waypoints = decoded.get("waypoints") or []
+    stops = [w for w in raw_waypoints
              if w.get("type") in ("place", "chargingStop") and stop_coords(w)]
     if stops:
       if self._age(ts, now) > MAX_TRIP_AGE:
         return "skipped a trip_info older than 12 hours"
-      if len(stops) != len(self.stops):
-        self.next_index = None
+      trip_id = decoded.get("tripId")
+      was_empty = not self.stops
+      if len(stops) != len(self.stops) or trip_id != self.trip_id:
+        self.next_index = None   # a different trip or stop list: progress starts over
       self.stops = stops
+      self.trip_id = trip_id
       self.clear_at = None
+      if was_empty and self._pending_progress is not None:
+        p_idx, p_ts = self._pending_progress
+        if (0 <= p_idx < len(stops) and
+            self._age(p_ts, now) <= MAX_PROGRESS_AGE and
+            (ts is None or p_ts is None or p_ts >= ts)):
+          self.next_index = p_idx
+      self._pending_progress = None
+    elif raw_waypoints:
+      return "skipped a trip_info without valid coordinates"
     elif self.stops:
       if self._age(ts, now) > FRESH_EMPTY:
         return "skipped an old empty trip_info"
       if self.clear_at is None:
         self.clear_at = now + CLEAR_DELAY
+    elif self._age(ts, now) > FRESH_EMPTY:
+      return None
+    self._record(TRIP_INFO, ts, now)
     return None
 
   def on_progress(self, decoded: dict[str, Any], now: float) -> None:
@@ -307,12 +359,20 @@ class TripTracker:
     if self._out_of_order(TRIP_PROGRESS, ts) or self._age(ts, now) > MAX_PROGRESS_AGE:
       return
     index = decoded.get("nextStopIndex")
-    if isinstance(index, int) and self.stops and 0 <= index < len(self.stops):
+    if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+      return
+    if not self.stops:
+      self._pending_progress = (index, ts)
+      self._record(TRIP_PROGRESS, ts, now)
+      return
+    if index < len(self.stops):
       self.next_index = index
+      self._record(TRIP_PROGRESS, ts, now)
 
   def tick(self, now: float) -> None:
     if self.clear_at is not None and now >= self.clear_at:
-      self.stops, self.next_index, self.clear_at = [], None, None
+      self.stops, self.next_index, self.clear_at, self.trip_id = [], None, None, None
+      self._pending_progress = None
 
   def target(self) -> Target | None:
     if not self.stops:
@@ -329,7 +389,7 @@ class TripTracker:
       label = f"Charging: {stop.get('label') or stop.get('stationId') or 'charger'}"
     else:
       label = stop.get("name") or ""
-    return Target(stop["type"], lat, lon, label, index, n)
+    return Target(stop["type"], lat, lon, label, index, n, self.trip_id)
 
 
 class DestinationWriter:

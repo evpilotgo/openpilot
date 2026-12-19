@@ -1,7 +1,8 @@
 """Rivian sign-in (email, password, 2FA code) and the saved session on the comma.
 
-Used by the Developer menu item (selfdrive/ui/sunnypilot/widgets/rivian_login.py) and by
-the SSH fallback (rivian_setup.py). No openpilot imports, only requests.
+Used by the Developer menu items (selfdrive/ui/widgets/rivian_login.py and
+selfdrive/ui/mici/widgets/rivian_login.py) and by the SSH fallback (rivian_setup.py).
+No openpilot imports, only requests.
 
 Only Rivian's session token is saved, in /data/rivian/session.json (mode 600). The
 password and the 2FA code are never written anywhere.
@@ -9,6 +10,7 @@ password and the 2FA code are never written anywhere.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -50,10 +52,13 @@ class RivianError(Exception):
   def __init__(self, code: str | None, detail: str = "") -> None:
     super().__init__(f"{code or 'error'} {detail}".strip())
     self.code = code
+    self.reason = detail
 
   @property
   def friendly(self) -> str:
-    return FRIENDLY.get(self.code or "", "Rivian refused the sign-in. Try again in a few minutes.")
+    return (FRIENDLY.get(self.reason) or
+            FRIENDLY.get(self.code or "") or
+            "Rivian refused the sign-in. Try again in a few minutes.")
 
 
 def friendly_error(err: Exception) -> str:
@@ -64,6 +69,16 @@ def friendly_error(err: Exception) -> str:
   if isinstance(err, requests.RequestException):
     return "Couldn't reach Rivian. Check the comma's internet and try again."
   return "Something went wrong signing in to Rivian."
+
+
+def can_retry_otp(err: Exception) -> bool:
+  """True when the existing otpToken can still be retried without starting sign-in over."""
+  if isinstance(err, requests.RequestException):
+    return True
+  if isinstance(err, RivianError):
+    return err.reason in ("INVALID_OTP", "RATE_LIMIT") or (
+      not err.reason and err.code in ("INVALID_OTP", "RATE_LIMIT"))
+  return False
 
 
 @dataclass
@@ -95,10 +110,21 @@ class RivianLogin:
     try:
       body = r.json()
     except ValueError:
+      if r.status_code == 429:
+        raise RivianError("RATE_LIMIT") from None
       raise RivianError(None, f"HTTP {r.status_code}") from None
+    if not isinstance(body, dict):
+      raise RivianError(None, f"HTTP {r.status_code}")
     if errors := body.get("errors"):
-      ext = (errors[0] or {}).get("extensions") or {}
+      first = errors[0] if isinstance(errors, list) and errors and isinstance(errors[0], dict) else {}
+      ext = first.get("extensions") or {}
       raise RivianError(ext.get("code"), ext.get("reason") or "")
+    if r.status_code >= 400:
+      if r.status_code == 429:
+        raise RivianError("RATE_LIMIT")
+      if r.status_code in (401, 403):
+        raise RivianError("UNAUTHENTICATED")
+      raise RivianError(None, f"HTTP {r.status_code}")
     return body.get("data") or {}
 
   def start(self, email: str, password: str) -> LoginStep:
@@ -132,6 +158,9 @@ class RivianLogin:
       except RivianError as err:
         if err.code == "GRAPHQL_VALIDATION_FAILED" and field == "loginWithOTP":
           continue   # older field gone; the code wasn't used, so try the newer one
+        if err.code in ("BAD_USER_INPUT", "UNAUTHENTICATED") and err.reason not in FRIENDLY:
+          otp_code = "OTP_TOKEN_EXPIRED" if "EXPIRED" in (err.reason or "").upper() else "INVALID_OTP"
+          raise RivianError(otp_code) from None
         raise
       if token := (data.get(field) or {}).get("userSessionToken"):
         return token
@@ -208,12 +237,18 @@ def summary() -> dict[str, Any]:
       sess = json.load(f)
   except (OSError, ValueError):
     return {"signed_in": False}
+  token = sess.get("user_session_token")
+  if not token or not sess.get("vehicle_id"):
+    return {"signed_in": False}
   try:
     with open(STATUS_FILE) as f:
       status = json.load(f)
   except (OSError, ValueError):
     status = {}
+  tid = hashlib.sha256(token.encode()).hexdigest()[:12]
+  signed_out_tok = status.get("signed_out_token")
+  signed_out = status.get("state") == "signed_out" and (not signed_out_tok or signed_out_tok == tid)
   return {"signed_in": True, "vehicle_name": sess.get("vehicle_name") or "Rivian", "vehicle_id": sess.get("vehicle_id"),
-          "signed_out_by_rivian": status.get("state") == "signed_out",
+          "signed_out_by_rivian": signed_out,
           "state": status.get("state"), "trip": status.get("trip"),
           "last_frame_at": status.get("last_frame_at"), "updated_at": status.get("updated_at")}
