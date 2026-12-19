@@ -125,7 +125,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
     output_a_target_model = output_a_target_e2e
     output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
-    output_a_target_e2e = self.set_speed_assist.update(sm, output_a_target_e2e, self.a_cruise, curve_offset)
+    output_a_target_e2e = self.set_speed_assist.update(sm, output_a_target_e2e, self.a_cruise, curve_offset,
+                                                       boosted=output_a_target_e2e - output_a_target_model)
     self.accel_boost_total = output_a_target_e2e - output_a_target_model  # comma's personality boost + Set Speed Assist
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
