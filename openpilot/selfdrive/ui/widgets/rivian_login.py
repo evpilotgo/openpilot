@@ -16,7 +16,8 @@ from typing import Any
 import raylib_nb as rl
 
 from openpilot.selfdrive.navigation import rivian_auth
-from openpilot.system.ui.lib.application import gui_app, FontWeight
+from openpilot.selfdrive.ui import ui_state as _ui_state_mod
+from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import DialogResult
@@ -24,12 +25,14 @@ from openpilot.system.ui.widgets.button import Button, ButtonStyle
 from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog, alert_dialog
 from openpilot.system.ui.widgets.keyboard import Keyboard
 from openpilot.system.ui.widgets.list_view import (
-  ItemAction, ListItem, BUTTON_HEIGHT, BUTTON_BORDER_RADIUS, BUTTON_FONT_SIZE, BUTTON_WIDTH,
+  BUTTON_BORDER_RADIUS, BUTTON_FONT_SIZE, BUTTON_HEIGHT, BUTTON_WIDTH, ItemAction, ListItem,
 )
 from openpilot.system.ui.widgets.option_dialog import MultiOptionDialog
 
 VALUE_FONT_SIZE = 48
 REFRESH_S = 2.0
+LOGIN_AWAKE_S = 180
+RESULT_TTL_S = 60.0
 
 DESCRIPTION = tr_noop(
   "Sign in to your Rivian account so the comma follows the destination set on the Rivian's screen, " +
@@ -37,10 +40,43 @@ DESCRIPTION = tr_noop(
   "only Rivian's sign-in token is kept on this device. Using a second driver account on the Rivian is safest.")
 
 
+class _Awake:
+  """Extends openpilot's 30 s offroad settings timeout during sign-in and 2FA entry."""
+
+  def __init__(self) -> None:
+    self._holders: set[int] = set()
+    self._prev: Any = None
+
+  def _apply(self, value: Any) -> None:
+    fn = getattr(getattr(_ui_state_mod, "device", None), "set_override_interactive_timeout", None)
+    if fn is not None:
+      try:
+        fn(value)
+      except TypeError:
+        pass
+
+  def hold(self, owner: object) -> None:
+    if not self._holders:
+      self._prev = getattr(getattr(_ui_state_mod, "device", None), "_override_interactive_timeout", None)
+    self._holders.add(id(owner))
+    self._apply(LOGIN_AWAKE_S)
+
+  def drop(self, owner: object) -> None:
+    if id(owner) in self._holders:
+      self._holders.discard(id(owner))
+      if not self._holders:
+        self._apply(self._prev)
+
+  def clear(self) -> None:
+    if self._holders:
+      self._holders.clear()
+      self._apply(self._prev)
+
+
 class State(Enum):
   SIGN_IN = tr_noop("SIGN IN")
   WORKING = tr_noop("WAIT")
-  SIGN_OUT = tr_noop("SIGN OUT")
+  MANAGE = tr_noop("MANAGE")
 
 
 class RivianLoginAction(ItemAction):
@@ -54,13 +90,17 @@ class RivianLoginAction(ItemAction):
     self._email_kb = Keyboard(min_text_size=3)
     self._password_kb = Keyboard(min_text_size=1, password_mode=True, show_password_toggle=True)
     self._code_kb = Keyboard(min_text_size=4)
+    self._awake = _Awake()
 
     self._login: rivian_auth.RivianLogin | None = None
     self._email = ""
+    self._otp_where = ""
     self._token = ""
+    self._busy_text = ""
+    self._run_id = 0
     self._vehicles: list[rivian_auth.Vehicle] = []
-    self._vehicle_dialog: MultiOptionDialog | None = None
-    self._result: Callable[[], None] | None = None   # set by the worker thread, run on the UI thread
+    self._option_dialog: MultiOptionDialog | None = None
+    self._result: tuple[float, Callable[[], None]] | None = None
     self._lock = threading.Lock()
     self._summary: dict[str, Any] = {}
     self._last_refresh = 0.0
@@ -80,12 +120,12 @@ class RivianLoginAction(ItemAction):
     self._last_refresh = now
     self._summary = rivian_auth.summary()
     if self._state != State.WORKING:
-      self._state = State.SIGN_OUT if self._summary.get("signed_in") else State.SIGN_IN
+      self._state = State.MANAGE if self._summary.get("signed_in") else State.SIGN_IN
 
   def _value_text(self) -> str:
     s = self._summary
     if self._state == State.WORKING:
-      return tr("Signing in...")
+      return self._busy_text or tr("Signing in...")
     if not s.get("signed_in"):
       return ""
     if s.get("signed_out_by_rivian"):
@@ -95,9 +135,13 @@ class RivianLoginAction(ItemAction):
   def _update_state(self) -> None:
     super()._update_state()
     with self._lock:
-      result, self._result = self._result, None
-    if result:
-      result()
+      queued, self._result = self._result, None
+    if queued is not None:
+      queued_at, callback = queued
+      if time.monotonic() - queued_at <= RESULT_TTL_S:
+        callback()
+      else:
+        self._reset_flow()
     self._refresh()
 
   def _render(self, rect: rl.Rectangle) -> bool:
@@ -109,7 +153,7 @@ class RivianLoginAction(ItemAction):
     button_rect = rl.Rectangle(rect.x + rect.width - BUTTON_WIDTH, rect.y + (rect.height - BUTTON_HEIGHT) / 2,
                                BUTTON_WIDTH, BUTTON_HEIGHT)
     signed_out = self._summary.get("signed_out_by_rivian")
-    self._button.set_text(tr(State.SIGN_IN.value) if signed_out and self._state == State.SIGN_OUT else tr(self._state.value))
+    self._button.set_text(tr(State.SIGN_IN.value) if signed_out and self._state == State.MANAGE else tr(self._state.value))
     self._button.set_enabled(self._state != State.WORKING)
     self._button.set_rect(button_rect)
     self._button.render(button_rect)
@@ -118,14 +162,63 @@ class RivianLoginAction(ItemAction):
   # ---- flow ----
 
   def _on_click(self) -> None:
-    if self._state == State.SIGN_OUT and not self._summary.get("signed_out_by_rivian"):
-      gui_app.push_widget(ConfirmDialog(tr("Sign out of Rivian on this comma?"), tr("Sign Out"),
-                                        callback=self._on_sign_out_confirm))
+    if self._state == State.WORKING:
       return
+    if self._state == State.MANAGE and not self._summary.get("signed_out_by_rivian"):
+      car_name = self._summary.get("vehicle_name") or "Rivian"
+      opts = [tr("Switch vehicle ({})").format(car_name), tr("Sign out")]
+      self._option_dialog = MultiOptionDialog(tr("Rivian Navigation Sync"), opts, opts[0],
+                                              callback=lambda r: self._on_manage_choice(r, opts))
+      gui_app.push_widget(self._option_dialog)
+      return
+    self._awake.hold(self)
     self._email_kb.reset()
+    if self._email and hasattr(self._email_kb, "set_text"):
+      self._email_kb.set_text(self._email)
     self._email_kb.set_title(tr("Rivian email"), tr("The account the Rivian is set up with"))
     self._email_kb.set_callback(self._on_email)
     gui_app.push_widget(self._email_kb)
+
+  def _on_manage_choice(self, result: DialogResult, opts: list[str]) -> None:
+    dlg = self._option_dialog
+    self._option_dialog = None
+    if result != DialogResult.CONFIRM or dlg is None:
+      return
+    if dlg.selection == opts[0]:
+      self._run(tr("Loading vehicles..."), rivian_auth.account_vehicles, self._after_account_vehicles)
+    elif dlg.selection == opts[1]:
+      gui_app.push_widget(ConfirmDialog(tr("Sign out of Rivian on this comma?"), tr("Sign Out"),
+                                        callback=self._on_sign_out_confirm))
+
+  def _after_account_vehicles(self, vehicles: list[rivian_auth.Vehicle]) -> None:
+    self._reset_flow()
+    if not vehicles:
+      gui_app.push_widget(alert_dialog(tr("No vehicles on this Rivian account.")))
+    elif len(vehicles) == 1:
+      gui_app.push_widget(alert_dialog(tr("{} is the only vehicle on this account.").format(vehicles[0].name)))
+    else:
+      self._vehicles = vehicles
+      names = [f"{i + 1}. {v.name}" for i, v in enumerate(vehicles)]
+      cur_id = self._summary.get("vehicle_id")
+      cur_idx = next((i for i, v in enumerate(vehicles) if v.id == cur_id), 0)
+      self._option_dialog = MultiOptionDialog(tr("Which Rivian?"), names, names[cur_idx],
+                                              callback=lambda r: self._on_switch_vehicle(r, names))
+      gui_app.push_widget(self._option_dialog)
+
+  def _on_switch_vehicle(self, result: DialogResult, names: list[str]) -> None:
+    dlg = self._option_dialog
+    self._option_dialog = None
+    vehicles, self._vehicles = self._vehicles, []
+    if result != DialogResult.CONFIRM or dlg is None or dlg.selection not in names:
+      return
+    chosen = vehicles[names.index(dlg.selection)]
+    try:
+      rivian_auth.set_vehicle(chosen)
+    except Exception as err:
+      gui_app.push_widget(alert_dialog(rivian_auth.friendly_error(err)))
+      return
+    self._refresh(force=True)
+    gui_app.push_widget(alert_dialog(tr("The comma will follow {} the next time the car turns on.").format(chosen.name)))
 
   def _on_sign_out_confirm(self, result: DialogResult) -> None:
     if result == DialogResult.CONFIRM:
@@ -134,8 +227,10 @@ class RivianLoginAction(ItemAction):
 
   def _on_email(self, result: DialogResult) -> None:
     if result != DialogResult.CONFIRM or not (email := self._email_kb.text.strip()):
+      self._awake.clear()
       return
     self._email = email
+    self._awake.hold(self)
     self._password_kb.reset()
     self._password_kb.set_title(tr("Rivian password"), email)
     self._password_kb.set_callback(self._on_password)
@@ -145,17 +240,28 @@ class RivianLoginAction(ItemAction):
     password = self._password_kb.text
     self._password_kb.clear()
     if result != DialogResult.CONFIRM or not password:
+      self._awake.clear()
       return
     self._login = rivian_auth.RivianLogin()
-    self._run(lambda: self._login.start(self._email, password), self._after_start)
+    login = self._login
+    self._run(tr("Signing in..."), lambda: login.start(self._email, password), self._after_start)
 
   def _after_start(self, step: rivian_auth.LoginStep) -> None:
     if step.token:
       self._got_token(step.token)
       return
+    self._otp_where = step.otp_sent_to or tr("your phone or email")
+    self._prompt_code()
+
+  def _prompt_code(self) -> None:
+    self._awake.hold(self)
+    self._state = State.SIGN_IN
     self._code_kb.reset()
-    where = step.otp_sent_to or tr("your phone or email")
-    self._code_kb.set_title(tr("Rivian verification code"), tr("Sent to {}").format(where))
+    if hasattr(self._code_kb, "_layout_name"):
+      self._code_kb._layout_name = "numbers"
+    elif hasattr(self._code_kb, "_layout"):
+      self._code_kb._layout = "numbers"
+    self._code_kb.set_title(tr("Rivian verification code"), tr("Sent to {}").format(self._otp_where))
     self._code_kb.set_callback(self._on_code)
     gui_app.push_widget(self._code_kb)
 
@@ -166,13 +272,30 @@ class RivianLoginAction(ItemAction):
       self._reset_flow()
       return
     login = self._login
-    self._run(lambda: login.verify(code), self._got_token)
+    self._run(tr("Signing in..."), lambda: login.verify(code), self._got_token, on_error=self._on_code_error)
+
+  def _on_code_error(self, err: Exception) -> None:
+    msg = rivian_auth.friendly_error(err)
+    if rivian_auth.can_retry_otp(err) and self._login is not None:
+      self._state = State.SIGN_IN
+      self._awake.hold(self)
+      gui_app.push_widget(ConfirmDialog(msg, tr("Try Again"), callback=self._on_retry_code))
+      return
+    self._finish_error(msg)
+
+  def _on_retry_code(self, result: DialogResult) -> None:
+    if result == DialogResult.CONFIRM and self._login is not None:
+      self._prompt_code()
+    else:
+      self._reset_flow()
 
   def _got_token(self, token: str) -> None:
     self._token = token
     login = self._login
-    assert login is not None
-    self._run(lambda: login.vehicles(token), self._after_vehicles)
+    if login is None:
+      self._reset_flow()
+      return
+    self._run(tr("Signing in..."), lambda: login.vehicles(token), self._after_vehicles)
 
   def _after_vehicles(self, vehicles: list[rivian_auth.Vehicle]) -> None:
     if not vehicles:
@@ -181,30 +304,38 @@ class RivianLoginAction(ItemAction):
     if len(vehicles) == 1:
       self._save(vehicles[0])
       return
+    self._awake.hold(self)
     self._vehicles = vehicles
     names = [f"{i + 1}. {v.name}" for i, v in enumerate(vehicles)]
-    self._vehicle_dialog = MultiOptionDialog(tr("Which Rivian?"), names, names[0],
-                                             callback=lambda r: self._on_vehicle(r, names))
-    gui_app.push_widget(self._vehicle_dialog)
+    self._option_dialog = MultiOptionDialog(tr("Which Rivian?"), names, names[0],
+                                            callback=lambda r: self._on_vehicle(r, names))
+    gui_app.push_widget(self._option_dialog)
 
   def _on_vehicle(self, result: DialogResult, names: list[str]) -> None:
-    dialog = self._vehicle_dialog
+    dialog = self._option_dialog
     if result != DialogResult.CONFIRM or dialog is None or dialog.selection not in names:
       self._reset_flow()
       return
     self._save(self._vehicles[names.index(dialog.selection)])
 
   def _save(self, vehicle: rivian_auth.Vehicle) -> None:
-    rivian_auth.save_session(self._token, vehicle)
+    try:
+      rivian_auth.save_session(self._token, vehicle)
+    except OSError:
+      self._finish_error(tr("Couldn't save the sign-in on the comma. Try again."))
+      return
     self._reset_flow()
     self._refresh(force=True)
     gui_app.push_widget(alert_dialog(tr("Signed in. The comma will follow {}'s navigation on the next drive.").format(vehicle.name)))
 
   def _reset_flow(self) -> None:
+    self._run_id += 1
+    self._awake.clear()
     self._login = None
     self._token = ""
+    self._busy_text = ""
     self._vehicles = []
-    self._vehicle_dialog = None
+    self._option_dialog = None
     self._state = State.SIGN_IN
     self._refresh(force=True)
 
@@ -212,18 +343,29 @@ class RivianLoginAction(ItemAction):
     self._reset_flow()
     gui_app.push_widget(alert_dialog(message))
 
-  def _run(self, work: Callable[[], Any], then: Callable[[Any], None]) -> None:
+  def _run(self, label: str, work: Callable[[], Any], then: Callable[[Any], None],
+           on_error: Callable[[Exception], None] | None = None) -> None:
+    self._run_id += 1
+    run_id = self._run_id
+    self._busy_text = label
     self._state = State.WORKING
+    self._awake.hold(self)
 
     def worker() -> None:
       try:
         value = work()
-        done: Callable[[], None] = lambda: then(value)  # noqa: E731
+
+        def done() -> None:
+          then(value)
       except Exception as err:  # network or Rivian error; never shows the password
-        msg = rivian_auth.friendly_error(err)
-        done = lambda: self._finish_error(msg)  # noqa: E731
+        def done(err: Exception = err) -> None:
+          if on_error is not None:
+            on_error(err)
+          else:
+            self._finish_error(rivian_auth.friendly_error(err))
       with self._lock:
-        self._result = done
+        if run_id == self._run_id:
+          self._result = (time.monotonic(), done)
 
     threading.Thread(target=worker, daemon=True).start()
 

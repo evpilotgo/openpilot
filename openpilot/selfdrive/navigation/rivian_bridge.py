@@ -8,8 +8,8 @@ NavDestination param that navd routes to. Clears it when the Rivian's trip is ca
 but only if the destination is still the one this process set.
 
 Needs internet on the comma while driving (navd needs it too) and a Rivian session
-made once with rivian_setup.py over SSH. Uses only what openpilot already ships
-(websocket_client); nothing to install.
+(Settings > Developer > Rivian Navigation Sync, or rivian_setup.py over SSH). Uses only
+what openpilot already ships (websocket_client); nothing to install.
 
 Never logs coordinates, place names or the session token.
 """
@@ -22,8 +22,8 @@ import os
 import random
 import time
 import uuid
-from typing import Any
 from collections.abc import Callable
+from typing import Any
 
 import websocket  # websocket_client, already used by athenad
 
@@ -35,6 +35,7 @@ from openpilot.selfdrive.navigation.rivian_feed import (
 ACK_TIMEOUT = 15.0
 QUIET_RESUBSCRIBE = 60.0     # rivian-python-client resubscribes after a quiet minute; so do we
 CONNECTS_PER_HOUR = 20
+STEADY_S = 60.0              # a subscription that lasted this long resets the reconnect backoff
 UNAUTHENTICATED = "Unauthenticated"
 RATE_LIMITED = "Rate limited"
 FORBIDDEN = 4403
@@ -67,16 +68,21 @@ class StatusFile:
 
   def __init__(self, path: str = STATUS_FILE) -> None:
     self.path = path
-    self.data: dict[str, Any] = {}
+    # keep Rivian's sign-out mark across drives so a dead token isn't retried every other drive
+    self.data: dict[str, Any] = {k: v for k, v in read_status(path).items() if k == "signed_out_token"}
 
   def update(self, **kw: Any) -> None:
+    if kw.get("state") == "listening":
+      self.data.pop("signed_out_token", None)
     changed = any(self.data.get(k) != v for k, v in kw.items() if k != "last_frame_at")
     stale = time.time() - self.data.get("updated_at", 0) > STATUS_WRITE_S  # noqa: TID251 - wall-clock stamp shown to the user
     self.data.update(kw)
     if changed or ("last_frame_at" in kw and stale):
       self.data["updated_at"] = time.time()  # noqa: TID251 - wall-clock stamp shown to the user
       try:
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        parent = os.path.dirname(self.path)
+        if parent:
+          os.makedirs(parent, exist_ok=True)
         tmp = self.path + ".tmp"
         with open(tmp, "w") as f:
           json.dump(self.data, f)
@@ -101,6 +107,7 @@ class Bridge:
     self.clock = clock
     self.wall = wall
     self.sleep = sleep
+    self._stop: Callable[[], bool] = lambda: False
     self.sub_id = str(uuid.uuid4())
     self.connects: list[float] = []
     self.attempt = 0
@@ -120,7 +127,7 @@ class Bridge:
       self.status.update(trip=desc)
 
   def handle_text(self, ws: Any, text: str) -> str | None:
-    """Returns "auth" when Rivian says the session is no longer valid."""
+    """Returns "auth" when Rivian ends the session, "closed" when the subscription ends, or "next" on frame data."""
     try:
       msg = json.loads(text)
     except ValueError:
@@ -131,16 +138,22 @@ class Bridge:
     elif kind == "next":
       payload = msg.get("payload") or {}
       for err in payload.get("errors") or []:
-        if ((err or {}).get("extensions") or {}).get("code") == "UNAUTHENTICATED":
+        if isinstance(err, dict) and (err.get("extensions") or {}).get("code") == "UNAUTHENTICATED":
           return "auth"
       frame = (payload.get("data") or {}).get("parallaxMessages")
       if frame:
         self.on_frame(frame)
+        return "next"
     elif kind == "error":
       self.log("rivian_bridge.subscription_error")
-      for err in msg.get("payload") or []:
-        if ((err or {}).get("extensions") or {}).get("code") == "UNAUTHENTICATED":
+      raw = msg.get("payload")
+      errors = raw if isinstance(raw, list) else [raw] if isinstance(raw, dict) else []
+      for err in errors:
+        if isinstance(err, dict) and (err.get("extensions") or {}).get("code") == "UNAUTHENTICATED":
           return "auth"
+      return "closed"
+    elif kind == "complete" and msg.get("id") == self.sub_id:
+      return "closed"
     return None
 
   def on_frame(self, frame: dict[str, Any]) -> None:
@@ -172,6 +185,7 @@ class Bridge:
   def connect_once(self) -> tuple[str, float]:
     """One websocket session. Returns (outcome, seconds it stayed subscribed).
     outcome: "auth", "rate_limited", "closed" or "error"."""
+    self.sub_id = str(uuid.uuid4())
     started = self.clock()
     acked = False
     try:
@@ -186,8 +200,8 @@ class Bridge:
         "dc-cid": f"m-ios-{uuid.uuid4()}", "u-sess": self.session["user_session_token"]}}))
       ws.settimeout(1.0)
       deadline = self.clock() + ACK_TIMEOUT
-      last_rx = self.clock()
-      while True:
+      last_data_rx = self.clock()
+      while not self._stop():
         now = self.clock()
         if not acked and now > deadline:
           self.log("rivian_bridge.no_ack")
@@ -209,27 +223,31 @@ class Bridge:
             return "rate_limited", 0.0
           return "closed", (self.clock() - started) if acked else 0.0
         if opcode == websocket.ABNF.OPCODE_TEXT:
-          last_rx = self.clock()
           text = data.decode("utf-8", "replace")
           if not acked:
             try:
               if json.loads(text).get("type") == "connection_ack":
                 acked = True
+                last_data_rx = self.clock()
                 ws.send(self.subscribe_msg())
                 self.status.update(state="listening")
                 self.log("rivian_bridge.subscribed")
                 continue
             except ValueError:
               pass
-          if self.handle_text(ws, text) == "auth":
+          res = self.handle_text(ws, text)
+          if res == "auth":
             return "auth", 0.0
-        elif opcode is not None:
-          last_rx = self.clock()
+          if res == "closed":
+            return "closed", (self.clock() - started) if acked else 0.0
+          if res == "next":
+            last_data_rx = self.clock()
 
-        if acked and self.clock() - last_rx > QUIET_RESUBSCRIBE:
-          ws.send(self.subscribe_msg())   # Rivian replays the latest frames on subscribe
-          last_rx = self.clock()
+        if acked and self.clock() - last_data_rx > QUIET_RESUBSCRIBE:
+          self.resubscribe(ws)   # Rivian replays the latest frames on subscribe
+          last_data_rx = self.clock()
         self.update()
+      return "closed", (self.clock() - started) if acked else 0.0
     except Exception as err:
       self.log("rivian_bridge.connection_lost", error=type(err).__name__)
       return "error", (self.clock() - started) if acked else 0.0
@@ -238,6 +256,14 @@ class Bridge:
         ws.close()
       except Exception:
         pass
+
+  def resubscribe(self, ws: Any) -> None:
+    """graphql-transport-ws: an id still in use can't be subscribed again (the server closes
+    with 4409), so end the old subscription and start one with a new id."""
+    ws.send(json.dumps({"id": self.sub_id, "type": "complete"}))
+    self.sub_id = str(uuid.uuid4())
+    ws.send(self.subscribe_msg())
+    self.log("rivian_bridge.resubscribed")
 
   def backoff(self, outcome: str) -> float:
     if outcome == "rate_limited":
@@ -250,16 +276,18 @@ class Bridge:
 
   def wait(self, seconds: float) -> None:
     end = self.clock() + seconds
-    while self.clock() < end:
+    while self.clock() < end and not self._stop():
       self.update()     # keeps a pending cancel moving while offline
       self.sleep(min(1.0, max(end - self.clock(), 0)))
 
   def idle(self, stop: Callable[[], bool]) -> None:
     """Signed out by Rivian: never exit, or manager would restart us and we'd reconnect. A new sign-in applies next drive."""
+    self._stop = stop
     while not stop():
       self.wait(60)
 
   def run(self, stop: Callable[[], bool] = lambda: False) -> None:
+    self._stop = stop
     tid = token_id(self.session["user_session_token"])
     if read_status(self.status.path).get("signed_out_token") == tid:
       self.status.update(state="signed_out")
@@ -279,7 +307,7 @@ class Bridge:
         self.status.update(state="signed_out", signed_out_token=tid)
         self.log("rivian_bridge.signed_out")
         return self.idle(stop)
-      if lasted > 300:
+      if lasted > STEADY_S:
         self.attempt = 0
       delay = self.backoff(outcome)
       self.status.update(state=f"reconnecting ({outcome})")

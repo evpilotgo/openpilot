@@ -94,9 +94,9 @@ class FakeParams:
 def feed(tracker, rvm, raw, ts=NOW, now=NOW):
   topic, decoded = decode_frame(frame(rvm, raw, ts))
   if topic == TRIP_INFO:
-    tracker.on_trip_info(decoded, now)
-  else:
-    tracker.on_progress(decoded, now)
+    return tracker.on_trip_info(decoded, now)
+  tracker.on_progress(decoded, now)
+  return None
 
 
 # ---- decoder ----
@@ -123,10 +123,18 @@ def test_decode_progress_and_other_topics():
   assert decode_frame({"rvm": "vehicle.something", "payload": ""}) is None
 
 
+def test_decode_int32_negative_varint_and_iso_timestamp():
+  assert decode_frame(frame(TRIP_PROGRESS, f_int(3, -1)))[1]["nextStopIndex"] == -1
+  assert decode_frame(frame(TRIP_PROGRESS, _key(3, 0) + _varint(0xFFFFFFFF)))[1]["nextStopIndex"] == -1
+  msg = {"rvm": TRIP_PROGRESS, "payload": base64.b64encode(trip_progress(1)).decode(),
+         "timestamp": "2027-01-15T08:00:00Z"}
+  assert decode_frame(msg)[1]["timestamp"] == pytest.approx(1_800_000_000.0)
+
+
 # ---- next stop logic ----
 
 def test_single_destination_and_cancel():
-  t, w, p = TripTracker(), None, FakeParams()
+  t, p = TripTracker(), FakeParams()
   w = DestinationWriter(p)
   feed(t, TRIP_INFO, trip_info(place(45.5, -122.6)))
   assert "stop 1 of 1" in w.apply(t.target())
@@ -163,6 +171,17 @@ def test_multi_stop_follows_next_stop_index():
   assert t.target().index == 1
 
 
+def test_mid_trip_charger_edit_accepts_slightly_older_progress_timestamp():
+  t = TripTracker()
+  feed(t, TRIP_INFO, trip_info(place(1.0, 1.0, "A"), place(3.0, 3.0, "B")), ts=NOW)
+  feed(t, TRIP_PROGRESS, trip_progress(0), ts=NOW)
+  # Rivian inserts a charging stop (trip_info at NOW + 10.5) and sends progress stamped NOW + 10.0
+  feed(t, TRIP_INFO, trip_info(place(1.0, 1.0, "A"), charger(2.0, 2.0), place(3.0, 3.0, "B")),
+       ts=NOW + 10.5, now=NOW + 11)
+  feed(t, TRIP_PROGRESS, trip_progress(1), ts=NOW + 10.0, now=NOW + 11)
+  assert t.target().index == 1
+
+
 def test_status_fallback_without_progress():
   t = TripTracker()
   feed(t, TRIP_INFO, trip_info(place(1.0, 1.0, status=1), place(2.0, 2.0, status=2), place(3.0, 3.0, status=3)))
@@ -180,6 +199,45 @@ def test_reroute_same_stop_does_not_rewrite():
   p.remove("NavDestination")             # navd cleared it on arrival
   feed(t, TRIP_INFO, trip_info(place(45.5, -122.6)), ts=NOW + 5)
   assert w.apply(t.target()) is None and "NavDestination" not in p.store
+
+
+def test_new_trip_id_to_same_place_rewrites_after_manual_clear():
+  t, p = TripTracker(), FakeParams()
+  w = DestinationWriter(p)
+  feed(t, TRIP_INFO, trip_info(place(45.5, -122.6), trip_id="t1"), ts=NOW)
+  w.apply(t.target())
+  p.remove("NavDestination")
+  feed(t, TRIP_INFO, trip_info(place(45.5, -122.6), trip_id="t2"), ts=NOW + 10)
+  assert w.apply(t.target()) is not None and p.store["NavDestination"]["latitude"] == 45.5
+
+
+def test_progress_before_trip_info_is_buffered():
+  t = TripTracker()
+  feed(t, TRIP_PROGRESS, trip_progress(1), ts=NOW + 1, now=NOW + 1)
+  feed(t, TRIP_INFO, trip_info(place(1.0, 1.0, "A"), place(2.0, 2.0, "B")), ts=NOW, now=NOW + 1)
+  assert t.target().index == 1
+
+
+def test_old_pending_progress_is_dropped_when_trip_arrives():
+  t = TripTracker()
+  feed(t, TRIP_PROGRESS, trip_progress(1), ts=NOW, now=NOW)
+  feed(t, TRIP_INFO, trip_info(place(1.0, 1.0, "A"), place(2.0, 2.0, "B")), ts=NOW + 700, now=NOW + 700)
+  assert t.target().index == 0
+
+
+def test_zero_snapped_coords_fall_back_to_raw_location():
+  t = TripTracker()
+  feed(t, TRIP_INFO, trip_info(place(45.5, -122.6, snapped=(0.0, 0.0))))
+  assert t.target() is not None and t.target().latitude == pytest.approx(45.5)
+
+
+def test_unresolved_zero_waypoint_does_not_cancel_active_trip():
+  t = TripTracker()
+  feed(t, TRIP_INFO, trip_info(place(45.5, -122.6)), ts=NOW, now=NOW)
+  note = feed(t, TRIP_INFO, trip_info(place(0.0, 0.0)), ts=NOW + 5, now=NOW + 5)
+  assert note is not None
+  t.tick(NOW + 20)
+  assert t.target() is not None and t.target().latitude == pytest.approx(45.5)
 
 
 def test_manual_destination_is_not_cleared():
@@ -215,16 +273,18 @@ def test_zero_coordinates_ignored():
 # ---- sign-in ----
 
 class FakeHTTP:
-  def __init__(self, replies):
+  def __init__(self, replies, status_code=200):
     self.replies = list(replies)
+    self.default_status = status_code
     self.sent = []
 
   def post(self, url, headers=None, timeout=None, json=None):
     self.sent.append((json["operationName"], json.get("variables"), dict(headers or {})))
     body = self.replies.pop(0)
+    code = self.default_status
 
     class R:
-      status_code = 200
+      status_code = code
 
       def json(self_inner):
         return body
@@ -258,6 +318,34 @@ def test_login_errors_are_friendly():
   assert "pw" not in str(e.value)
 
 
+def test_invalid_otp_reason_and_unrecognized_subreason_are_not_masked():
+  http = FakeHTTP([
+    {"data": {"createCsrfToken": {"csrfToken": "c", "appSessionToken": "a"}}},
+    {"data": {"login": {"otpToken": "otp", "targetChannel": {"phone": "***1234"}}}},
+    {"errors": [{"extensions": {"code": "BAD_USER_INPUT", "reason": "INVALID_OTP"}}]},
+    {"errors": [{"extensions": {"code": "UNAUTHENTICATED", "reason": "WRONG_OTP_V2"}}]},
+    {"errors": [{"extensions": {"code": "BAD_USER_INPUT", "reason": "OTP_EXPIRED_V2"}}]},
+  ])
+  login = rivian_auth.RivianLogin(http)
+  login.start("a@b.c", "pw")
+  with pytest.raises(rivian_auth.RivianError) as e1:
+    login.verify("000000")
+  assert "code" in rivian_auth.friendly_error(e1.value).lower() and rivian_auth.can_retry_otp(e1.value)
+  with pytest.raises(rivian_auth.RivianError) as e2:
+    login.verify("111111")
+  assert "code" in rivian_auth.friendly_error(e2.value).lower() and rivian_auth.can_retry_otp(e2.value)
+  with pytest.raises(rivian_auth.RivianError) as e3:
+    login.verify("222222")
+  assert "expired" in rivian_auth.friendly_error(e3.value).lower() and not rivian_auth.can_retry_otp(e3.value)
+
+
+def test_http_429_without_errors_raises_rate_limit():
+  http = FakeHTTP([{"message": "too many requests"}], status_code=429)
+  with pytest.raises(rivian_auth.RivianError) as e:
+    rivian_auth.RivianLogin(http).vehicles("TOKEN")
+  assert e.value.code == "RATE_LIMIT"
+
+
 def test_session_file_roundtrip(tmp_path, monkeypatch):
   monkeypatch.setattr(rivian_auth, "RIVIAN_DIR", str(tmp_path / "rivian"))
   monkeypatch.setattr(rivian_auth, "SESSION_FILE", str(tmp_path / "rivian" / "session.json"))
@@ -272,6 +360,20 @@ def test_session_file_roundtrip(tmp_path, monkeypatch):
   assert rivian_auth.summary()["signed_out_by_rivian"]
   rivian_auth.sign_out()
   assert not path.exists()
+
+
+def test_summary_ignores_stale_signed_out_token(tmp_path, monkeypatch):
+  import hashlib
+  monkeypatch.setattr(rivian_auth, "RIVIAN_DIR", str(tmp_path / "rivian"))
+  monkeypatch.setattr(rivian_auth, "SESSION_FILE", str(tmp_path / "rivian" / "session.json"))
+  monkeypatch.setattr(rivian_auth, "STATUS_FILE", str(tmp_path / "rivian" / "status.json"))
+  rivian_auth.save_session("NEW_TOKEN", rivian_auth.Vehicle("V1", "R1S"))
+  old_tid = hashlib.sha256(b"OLD_TOKEN").hexdigest()[:12]
+  new_tid = hashlib.sha256(b"NEW_TOKEN").hexdigest()[:12]
+  (tmp_path / "rivian" / "status.json").write_text(json.dumps({"state": "signed_out", "signed_out_token": old_tid}))
+  assert not rivian_auth.summary()["signed_out_by_rivian"]
+  (tmp_path / "rivian" / "status.json").write_text(json.dumps({"state": "signed_out", "signed_out_token": new_tid}))
+  assert rivian_auth.summary()["signed_out_by_rivian"]
 
 
 def test_switch_vehicle_keeps_token(tmp_path, monkeypatch):
@@ -291,6 +393,8 @@ def test_switch_vehicle_keeps_token(tmp_path, monkeypatch):
   s = rivian_auth.summary()
   assert s["vehicle_name"] == "R2" and s["vehicle_id"] == "V2"
 
+
+# ---- bridge ----
 
 def test_bridge_uses_chosen_vehicle(tmp_path):
   from openpilot.selfdrive.navigation import rivian_bridge as rb
@@ -320,3 +424,40 @@ def test_bridge_times_itself_on_the_monotonic_clock_and_ages_frames_on_the_wall_
   feed(b.tracker, TRIP_INFO, trip_info(place(1.0, 1.0)))
   b.update()
   assert b.writer.params.store.get("NavDestination")
+
+
+def test_status_file_keeps_signed_out_token_across_restarts(tmp_path):
+  from openpilot.selfdrive.navigation import rivian_bridge as rb
+  path = str(tmp_path / "status.json")
+  rb.StatusFile(path).update(state="signed_out", signed_out_token="abc123")
+  s2 = rb.StatusFile(path)
+  s2.update(state="connecting")
+  assert rb.read_status(path)["signed_out_token"] == "abc123"
+  s2.update(state="listening")
+  assert "signed_out_token" not in rb.read_status(path)
+
+
+def test_resubscribe_rotates_sub_id(tmp_path):
+  from openpilot.selfdrive.navigation import rivian_bridge as rb
+  sent = []
+
+  class FakeWS:
+    def send(self, text):
+      sent.append(json.loads(text))
+
+  b = rb.Bridge({"user_session_token": "T1", "vehicle_id": "V1"}, FakeParams(), lambda *a, **k: None,
+                rb.StatusFile(str(tmp_path / "status.json")), clock=lambda: NOW, wall=lambda: NOW, sleep=lambda s: None)
+  old_id = b.sub_id
+  b.resubscribe(FakeWS())
+  assert sent[0] == {"id": old_id, "type": "complete"}
+  assert b.sub_id != old_id
+  assert sent[1]["type"] == "subscribe" and sent[1]["id"] == b.sub_id
+
+
+def test_handle_text_dict_error_and_complete(tmp_path):
+  from openpilot.selfdrive.navigation import rivian_bridge as rb
+  b = rb.Bridge({"user_session_token": "T1", "vehicle_id": "V1"}, FakeParams(), lambda *a, **k: None,
+                rb.StatusFile(str(tmp_path / "status.json")), clock=lambda: NOW, wall=lambda: NOW, sleep=lambda s: None)
+  assert b.handle_text(None, json.dumps({"type": "error", "payload": {"extensions": {"code": "UNAUTHENTICATED"}}})) == "auth"
+  assert b.handle_text(None, json.dumps({"type": "error", "payload": {"message": "boom"}})) == "closed"
+  assert b.handle_text(None, json.dumps({"type": "complete", "id": b.sub_id})) == "closed"
