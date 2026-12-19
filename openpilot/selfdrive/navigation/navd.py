@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
+import json
 import os
+import time
 
 import numpy as np
 import requests
@@ -16,7 +18,11 @@ REROUTE_DISTANCE = 25
 MANEUVER_TRANSITION_THRESHOLD = 10
 REROUTE_COUNTER_MIN = 3
 ROUTE_RESEND_PERIOD = 10  # updates (seconds); a restarted mapsd gets the route within this
-RECOMPUTE_HOLD = 10  # updates (seconds) between route requests
+RECOMPUTE_HOLD = 10  # updates (seconds) between route requests; a new destination skips it
+LAST_POSITION_PARAM = "LastGPSPositionFused"  # also mapd's fallback position; nothing else writes it here
+LAST_POSITION_MIN_MOVE = 50  # meters moved before the saved position is updated
+LAST_POSITION_PERIOD = 300  # seconds between saves while moving; a stop is saved right away
+STOPPED_SPEED = 1.0  # m/s
 
 
 # Mapbox's lane arrows ("slight right", "sharp left", "uturn"...) as navInstruction's Direction
@@ -78,6 +84,13 @@ class RouteEngine:
 
     self.recompute_hold = 0
     self.reroute_counter = 0
+    self.requested_destination = None  # the last destination a route was requested for
+
+    # Until the GPS has a fix after a cold start, route from where the car was last seen.
+    # A real fix replaces it, and the usual off-route check reroutes if the car moved.
+    self.saved_position = self.load_last_position()
+    self.saved_at = -float('inf')  # the first fix is saved right away
+    self.last_position = self.saved_position
 
     self.mapbox_token = os.environ.get("MAPBOX_TOKEN")
     self.api = Api(self.params.get("DongleId")) if self.mapbox_token is None else None
@@ -90,6 +103,7 @@ class RouteEngine:
     if source is not None:
       gps = self.sm[source]
       self.last_position, self.last_bearing = (gps.longitude, gps.latitude), gps.bearingDeg
+      self.save_last_position(getattr(gps, 'speed', None))
     route = self.route
     try:
       self.recompute_route(gps_ok=source is not None)
@@ -108,15 +122,18 @@ class RouteEngine:
     if destination is None:
       self.clear_route()
       self.recompute_hold = 0
+      self.requested_destination = None
       return
     new_destination = (destination['longitude'], destination['latitude'])
 
-    # Don't recompute when GPS drifts in tunnels
-    if not gps_ok and self.step_idx is not None:
+    # Don't recompute when GPS drifts in tunnels, but still route a destination the user just set
+    if not gps_ok and self.step_idx is not None and new_destination == self.requested_destination:
       return
 
     self.recompute_hold -= 1
-    if (self.should_recompute() or new_destination != self.nav_destination) and self.recompute_hold <= 0:
+    recompute = self.should_recompute() or new_destination != self.nav_destination
+    # A destination the user just set routes right away; reroutes and retries after a failed request wait out the hold
+    if (recompute and self.recompute_hold <= 0) or new_destination != self.requested_destination:
       self.recompute_hold = RECOMPUTE_HOLD
       self.calculate_route(new_destination)
       self.reroute_counter = 0
@@ -125,6 +142,7 @@ class RouteEngine:
     assert self.last_position is not None
     cloudlog.warning(f"Calculating route {self.last_position} -> {destination}")
     self.nav_destination = destination
+    self.requested_destination = destination
 
     lang = self.params.get('LanguageSetting')
     if lang is not None:
@@ -215,6 +233,24 @@ class RouteEngine:
     msg = messaging.new_message('navRoute', valid=True)
     msg.navRoute.coordinates = [{'longitude': lon, 'latitude': lat} for lon, lat in coords.tolist()]
     self.pm.send('navRoute', msg)
+
+  def load_last_position(self):
+    try:
+      position = json.loads(self.params.get(LAST_POSITION_PARAM) or '')
+      return float(position['longitude']), float(position['latitude'])
+    except (TypeError, ValueError, KeyError):
+      return None
+
+  def save_last_position(self, speed):
+    now = time.monotonic()
+    stopped = speed is not None and speed < STOPPED_SPEED
+    if not stopped and now - self.saved_at < LAST_POSITION_PERIOD:
+      return
+    if self.saved_position is not None and np.linalg.norm(local_meters(self.saved_position, self.last_position)) < LAST_POSITION_MIN_MOVE:
+      return
+    lon, lat = self.last_position
+    self.params.put(LAST_POSITION_PARAM, json.dumps({'latitude': lat, 'longitude': lon}))
+    self.saved_position, self.saved_at = self.last_position, now
 
   def clear_route(self):
     self.route = None
