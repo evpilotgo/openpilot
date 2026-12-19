@@ -9,12 +9,12 @@ from openpilot.sunnypilot.selfdrive.controls.lib.set_speed_assist import GRACE, 
 
 
 def run(ssa, frames, a_e2e=0.1, a_cruise=1.2, v_mph=40., should_stop=False, curvature=0., enabled=True, personality=0, a_ego=0., lead=False,
-        curve_offset=0.):
+        curve_offset=0., boosted=0.):
   sm = {'carState': SimpleNamespace(vEgo=v_mph * CV.MPH_TO_MS, aEgo=a_ego),
         'selfdriveState': SimpleNamespace(enabled=enabled, personality=SimpleNamespace(raw=personality)),
         'modelV2': SimpleNamespace(action=SimpleNamespace(shouldStop=should_stop, desiredCurvature=curvature)),
         'radarState': SimpleNamespace(leadOne=SimpleNamespace(present=lead))}
-  return [ssa.update(sm, a_e2e, a_cruise, curve_offset) for _ in range(frames)][-1]
+  return [ssa.update(sm, a_e2e, a_cruise, curve_offset, boosted) for _ in range(frames)][-1]
 
 
 @pytest.mark.parametrize("on, personality", [(True, 0), (True, 1), (True, 2), (False, 0)])
@@ -25,6 +25,14 @@ def test_ramps_to_the_personality_cap_under_cruise(on, personality):
   assert run(ssa, 100, personality=personality) == pytest.approx(0.1 + MAX_BOOST[personality] * on)
   assert run(ssa, 100, a_cruise=0.35, personality=personality) == pytest.approx(0.35 if on else 0.1)  # never above the cruise ramp
 
+
+
+@pytest.mark.parametrize("boosted, extra", [(0.3, 0.4), (0.7, 0.), (1.0, 0.)])
+def test_counts_commas_boost_toward_the_cap(boosted, extra):
+  # a_e2e already holds comma's personality boost; SSA only tops up to its aggressive cap of 0.7 above the model
+  Params().put_bool("SetSpeedAssist", True)
+  a_model = 0.1
+  assert run(SetSpeedAssist(), 200, a_e2e=a_model + boosted, a_cruise=2.0, boosted=boosted) == pytest.approx(a_model + boosted + extra)
 
 @pytest.mark.parametrize("kw, at_once", [({"a_e2e": -0.6}, True), ({"a_e2e": -0.5}, False), ({"should_stop": True}, True), ({"v_mph": 4.}, False),
                                          ({"a_cruise": -0.3}, False), ({"curvature": 0.01}, False), ({"enabled": False}, False),
