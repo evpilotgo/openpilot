@@ -66,6 +66,10 @@ def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
 def navigation(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("NavigationEnabled")
 
+def rivian_nav(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # follows the Rivian's own navigation; signed in under Settings > Developer
+  return navigation(started, params, CP) and os.path.isfile(os.path.join(os.getenv("RIVIAN_DIR", "/data/rivian"), "session.json"))
+
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
@@ -75,6 +79,10 @@ def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
 def streaming(started: bool, params: Params, CP: car.CarParams) -> bool:
   # livestream, or opview on the local network while driving
   return livestream(started, params, CP) or (started and params.get_bool("OpviewEnabled"))
+
+def opview(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # the RiView web app is served on and offroad, so a phone can open it before the drive
+  return params.get_bool("OpviewEnabled")
 
 def use_copyparty(started, params, CP: car.CarParams) -> bool:
   return bool(params.get_bool("EnableCopyparty"))
@@ -140,6 +148,7 @@ procs = [
   PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", and_(only_onroad, is_stock_model)),
   RestartingPythonProcess(jetlink_adapter.OWNER, "openpilot.jetlink_adapter", jetlink_adapter.should_run),
   PythonProcess("navd", "openpilot.selfdrive.navigation.navd", navigation),
+  PythonProcess("rivian_bridge", "openpilot.selfdrive.navigation.rivian_bridge", rivian_nav),
   PythonProcess("mapsd", "openpilot.selfdrive.navigation.mapsd", navigation),
   PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", driverview, enabled=(WEBCAM or not PC)),
 
@@ -175,6 +184,7 @@ procs = [
   # debug procs
   NativeProcess("bridge", "openpilot/cereal/messaging", ["./bridge"], notcar),
   PythonProcess("webrtcd", "openpilot.system.webrtc.webrtcd", or_(streaming, notcar)),
+  PythonProcess("opview_web", "openpilot.system.webrtc.opview_web", opview),
   PythonProcess("joystick", "openpilot.tools.joystick.joystick_control", and_(joystick, iscar)),
 
   # sunnylink <3

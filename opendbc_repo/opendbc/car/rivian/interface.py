@@ -31,7 +31,7 @@ class CarInterface(CarInterfaceBase):
 
     ret.steerActuatorDelay = 0.1
     ret.steerAtStandstill = True
-    ret.steerLimitTimer = 0.8  # 0.4 flagged normal low-speed turn-in lag as steerSaturated
+    ret.steerLimitTimer = 1.5  # 0.4 flagged normal low-speed turn-in lag, 0.8 still flagged quick curve reversals at ~38 mph
     CarInterfaceBase.configure_torque_tune(candidate, ret.lateralTuning)
 
     # torque is the primary channel, the angle command comes in via actuators.steeringAngleDeg

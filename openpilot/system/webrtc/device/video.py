@@ -94,7 +94,7 @@ class LiveStreamVideoStreamTrack(TiciVideoStreamTrack):
           self._seen_keyframe = True
           self.params.put("LivestreamRequestKeyframe", False, block=False)
         break
-      await asyncio.sleep(0.005)
+      await asyncio.sleep(0.001)  # a new frame waits at most 1 ms to be sent
 
     self._pts =  ((time.monotonic_ns() - self._t0_ns) * self._clock_rate) // 1_000_000_000
     self.log_debug("track sending frame %d", self._pts)

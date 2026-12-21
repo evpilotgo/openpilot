@@ -1,4 +1,5 @@
 import gzip
+import json
 import re
 import struct
 import tempfile
@@ -16,6 +17,7 @@ import requests
 
 import openpilot.cereal.messaging as messaging
 from openpilot.common.prefix import OpenpilotPrefix
+from openpilot.selfdrive.navigation import navd
 from openpilot.selfdrive.navigation.mapsd import MapsD
 from openpilot.selfdrive.navigation.navd import REROUTE_COUNTER_MIN, ROUTE_RESEND_PERIOD, RouteEngine, banner_lanes, lane_direction, set_banner
 from openpilot.selfdrive.navigation.pmtiles import PMTiles, decode_directory, tile_id
@@ -393,6 +395,54 @@ class TestRouteEngine(unittest.TestCase):
       self.sm.recv_time = dict.fromkeys(self.sm.valid, time.monotonic() - 3)  # or stale
       self.engine.update()
       self.assertEqual(self.engine.last_position, (2, 2))
+
+  def test_new_destination_skips_hold(self):
+    with patch('requests.get', return_value=self.response) as get:
+      self.engine.recompute_route(gps_ok=True)
+      self.assertEqual(get.call_count, 1)
+      self.values['NavDestination'] = {'latitude': 0.001, 'longitude': 0.002}  # changed right after the first route
+      self.engine.recompute_route(gps_ok=True)
+      self.assertEqual(get.call_count, 2)
+      self.assertEqual(self.engine.nav_destination, (0.002, 0.001))
+      self.engine.last_position = (0.0005, 0.005)  # far off the route: a reroute still waits out the hold
+      for _ in range(navd.RECOMPUTE_HOLD - 1):
+        self.engine.recompute_route(gps_ok=True)
+      self.assertEqual(get.call_count, 2)
+
+  def test_failed_request_retries_after_hold(self):
+    self.response.raise_for_status.side_effect = requests.HTTPError('test failure')
+    with patch('requests.get', return_value=self.response) as get:
+      for _ in range(navd.RECOMPUTE_HOLD):
+        self.engine.recompute_route(gps_ok=True)
+      self.assertEqual(get.call_count, 1)  # not once a second
+      self.engine.recompute_route(gps_ok=True)
+      self.assertEqual(get.call_count, 2)
+
+  def test_routes_from_saved_position_before_fix(self):
+    self.values[navd.LAST_POSITION_PARAM] = json.dumps({'latitude': 0, 'longitude': 0.0001})
+    engine = route_engine(self.sm, self.pm, self.values)
+    self.assertEqual(engine.last_position, (0.0001, 0))
+    with patch('requests.get', return_value=self.response) as get:
+      engine.recompute_route(gps_ok=False)
+    self.assertEqual(get.call_count, 1)
+    self.assertIn('/0.0001,0.0;', get.call_args.args[0])
+    for saved in ('', 'not json', '{"latitude": 1}'):
+      self.values[navd.LAST_POSITION_PARAM] = saved
+      self.assertIsNone(route_engine(self.sm, self.pm, self.values).last_position)
+
+  def test_saves_position_when_stopped(self):
+    saved = []
+    self.engine.params.put.side_effect = lambda key, value: saved.append(json.loads(value))
+    with patch('time.monotonic', return_value=1000.0):
+      self.engine.save_last_position(speed=0.2)  # first stop is saved
+      self.engine.save_last_position(speed=0.2)  # same place, not saved again
+      self.engine.last_position = (0.001, 0)  # 111 m away
+      self.engine.save_last_position(speed=20)  # moving, and the last save was just now
+      self.engine.save_last_position(speed=0.0)
+    with patch('time.monotonic', return_value=1000.0 + navd.LAST_POSITION_PERIOD):
+      self.engine.last_position = (0.002, 0)
+      self.engine.save_last_position(speed=20)  # moving, but a while since the last save
+    self.assertEqual(saved, [{'latitude': 0, 'longitude': 0}, {'latitude': 0, 'longitude': 0.001}, {'latitude': 0, 'longitude': 0.002}])
 
 
 class TestTiles(unittest.TestCase):
