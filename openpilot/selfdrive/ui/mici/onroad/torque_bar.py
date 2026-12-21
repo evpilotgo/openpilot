@@ -8,6 +8,7 @@ import raylib_nb as rl
 from opendbc.car import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH, blend_colors
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.lane_guard_bar import LaneGuardOverlay
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.polygon import draw_polygon, Gradient
@@ -157,6 +158,7 @@ class TorqueBar(Widget):
     self._torque_line_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._status = StatusFade(0.1)
     self._hidden = False
+    self._lane_guard = LaneGuardOverlay()  # EVPilot
 
   def set_hidden(self, hidden: bool):
     self._hidden = hidden
@@ -184,6 +186,7 @@ class TorqueBar(Widget):
     else:
       torque = -ui_state.sm['carOutput'].actuatorsOutput.torque
     self._torque_filter.update(float(np.clip(np.nan_to_num(torque), -1, 1)))
+    self._lane_guard.update()
 
   def _render(self, rect: rl.Rectangle) -> None:
     # adjust y pos with torque
@@ -217,6 +220,7 @@ class TorqueBar(Widget):
     # draw bg torque indicator line
     bg_pts = arc_bar_pts(mid_r, torque_line_height, torque_start_angle, torque_end_angle, cap_radius=7 * self._scale) + offset
     draw_polygon(rect, bg_pts, color=torque_line_bg_color)
+    self._lane_guard.draw_tint(rect, offset, arc_bar_pts, mid_r, torque_line_height, torque_start_angle, torque_end_angle, line_alpha)
 
     # draw torque indicator line
     a0s = top_angle
@@ -262,3 +266,6 @@ class TorqueBar(Widget):
       dot_y = self._rect.y + self._rect.height - torque_line_offset - torque_line_height / 2
       rl.draw_circle(int(cx), int(dot_y), (10 // 2 * self._scale),
                      rl.Color(182, 182, 182, int(255 * 0.9 * line_alpha)))
+
+    self._lane_guard.draw(rect, offset, arc_bar_pts, mid_r, torque_line_height, torque_start_angle, torque_end_angle, line_alpha,
+                          self._scale)
