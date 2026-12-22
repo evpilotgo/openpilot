@@ -461,3 +461,45 @@ def test_handle_text_dict_error_and_complete(tmp_path):
   assert b.handle_text(None, json.dumps({"type": "error", "payload": {"extensions": {"code": "UNAUTHENTICATED"}}})) == "auth"
   assert b.handle_text(None, json.dumps({"type": "error", "payload": {"message": "boom"}})) == "closed"
   assert b.handle_text(None, json.dumps({"type": "complete", "id": b.sub_id})) == "closed"
+
+
+def test_connection_gives_up_on_a_dead_link(tmp_path, monkeypatch):
+  import socket
+  from openpilot.selfdrive.navigation import rivian_bridge as rb
+  seen = {}
+
+  def connect(url, **kw):
+    seen.update(kw)
+    raise OSError
+
+  monkeypatch.setattr(rb.websocket, "create_connection", connect)
+  b = rb.Bridge({"user_session_token": "t", "vehicle_id": "v"}, FakeParams(), lambda e, **kw: None,
+                rb.StatusFile(str(tmp_path / "status.json")))
+  assert b.connect_once() == ("error", 0.0)
+  with socket.socket() as s:
+    for opt in seen["sockopt"]:
+      s.setsockopt(*opt)
+    assert s.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+    if hasattr(socket, "TCP_USER_TIMEOUT"):
+      # shorter than the resubscribe period, or each resubscribe would restart the wait
+      assert 0 < s.getsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT) < rb.QUIET_RESUBSCRIBE * 1000
+
+
+def test_logs_what_rivian_sends_without_locations(tmp_path):
+  from openpilot.selfdrive.navigation import rivian_bridge as rb
+  logs = []
+  b = rb.Bridge({"user_session_token": "t", "vehicle_id": "v"}, FakeParams(), lambda e, **kw: logs.append((e, kw)),
+                rb.StatusFile(str(tmp_path / "status.json")), wall=lambda: NOW)
+
+  def send(payload):
+    b.handle_text(None, json.dumps({"type": "next", "payload": payload}))
+
+  def trip(raw):
+    send({"data": {"parallaxMessages": {"rvm": TRIP_INFO, "timestamp": str(NOW * 1000), "payload": base64.b64encode(raw).decode()}}})
+
+  send({"errors": [{"message": "secret place", "extensions": {"code": "FORBIDDEN"}}]})
+  trip(b"")
+  trip(b"")
+  trip(f_str(1, "id") + f_bytes(3, f_bytes(3, place(33.123, -97.456, "Home"))))
+  assert [(e.split(".")[1], kw) for e, kw in logs[:3]] == [("feed_error", {"error": "FORBIDDEN"}), ("trip_info", {"stops": 0}), ("trip_info", {"stops": 1})]
+  assert not any(x in str(logs) for x in ("33.1", "97.4", "Home", "secret"))

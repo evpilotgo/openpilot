@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import random
+import socket
 import time
 import uuid
 from collections.abc import Callable
@@ -39,7 +40,19 @@ STEADY_S = 60.0              # a subscription that lasted this long resets the r
 UNAUTHENTICATED = "Unauthenticated"
 RATE_LIMITED = "Rate limited"
 FORBIDDEN = 4403
+DEAD_LINK_S = 20             # give up on a connection whose other end stopped answering, like athenad's keepalive
 STATUS_WRITE_S = 30.0   # "last heard from Rivian" goes to flash at most this often
+
+
+def dead_link_sockopt() -> list[tuple[int, int, int]]:
+  """Socket options that end a connection left behind by a network change (home wifi to the car's).
+  Nothing tells us the old path is gone. Keepalive alone misses it: a resubscribe waiting for its
+  ack stops the probes, and TCP then retries for about 15 minutes. TCP_USER_TIMEOUT covers that."""
+  opts = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)]
+  for name, value in (("TCP_KEEPIDLE", 10), ("TCP_KEEPINTVL", 5), ("TCP_KEEPCNT", 2), ("TCP_USER_TIMEOUT", DEAD_LINK_S * 1000)):
+    if hasattr(socket, name):   # not all on macOS
+      opts.append((socket.IPPROTO_TCP, getattr(socket, name), value))
+  return opts
 
 
 def token_id(token: str) -> str:
@@ -112,6 +125,7 @@ class Bridge:
     self.connects: list[float] = []
     self.attempt = 0
     self.last_desc: str | None = None
+    self.last_stops: int | None = None
 
   # -- trip handling -----------------------------------------------------------
 
@@ -140,6 +154,8 @@ class Bridge:
       for err in payload.get("errors") or []:
         if isinstance(err, dict) and (err.get("extensions") or {}).get("code") == "UNAUTHENTICATED":
           return "auth"
+        code = (err.get("extensions") or {}).get("code") if isinstance(err, dict) else None
+        self.log("rivian_bridge.feed_error", error=str(code)[:40])
       frame = (payload.get("data") or {}).get("parallaxMessages")
       if frame:
         self.on_frame(frame)
@@ -167,6 +183,10 @@ class Bridge:
     rvm, decoded = result
     now = self.wall()
     if rvm == TRIP_INFO:
+      stops = len(decoded.get("waypoints") or [])
+      if stops != self.last_stops:   # 0: Rivian says no trip is running
+        self.last_stops = stops
+        self.log("rivian_bridge.trip_info", stops=stops)
       note = self.tracker.on_trip_info(decoded, now)
       if note:
         self.log("rivian_bridge.skipped", note=note)
@@ -190,7 +210,8 @@ class Bridge:
     acked = False
     try:
       ws = websocket.create_connection(self.ws_url, subprotocols=["graphql-transport-ws"],
-                                       header=[f"User-Agent: {USER_AGENT}"], timeout=ACK_TIMEOUT)
+                                       header=[f"User-Agent: {USER_AGENT}"], timeout=ACK_TIMEOUT,
+                                       sockopt=dead_link_sockopt())
     except Exception as err:
       self.log("rivian_bridge.connect_failed", error=type(err).__name__)
       return "error", 0.0
