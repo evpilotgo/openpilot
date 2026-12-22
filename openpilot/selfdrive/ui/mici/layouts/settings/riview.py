@@ -17,6 +17,9 @@ class RiViewPageMici(NavScroller):
     self._download.set_click_callback(self._installer.start)
     self._download.set_enabled(lambda: not self._installer.busy)
 
+    steps = BigButton("pwa\ninstructions", "setting up a phone")
+    steps.set_click_callback(self._show_steps)
+
     # shortcut: the address is read when the page opens; reopen it after the comma changes network
     url = app_url()
     if url:
@@ -26,13 +29,20 @@ class RiViewPageMici(NavScroller):
     else:
       intro = [GreyBigButton("no network", "connect this comma to wi-fi or a phone's hotspot", phone)]
     self._scroller.add_widgets([
+      self._download,  # first: the phone can't open riview until the comma has downloaded it
       *intro,
+      steps,
+    ])
+
+  def _show_steps(self):
+    page = NavScroller()
+    page._scroller.add_widgets([
       GreyBigButton("", "scan with your phone on the same wi-fi or hotspot, then install the certificate it offers."),
       GreyBigButton("", "install it in settings > general > vpn & device management."),
       GreyBigButton("", "then trust it in settings > general > about > certificate trust settings."),
       GreyBigButton("", "open riview from that page, then share > add to home screen."),
-      self._download,
     ])
+    gui_app.push_widget(page)
 
   def _update_state(self):
     super()._update_state()
