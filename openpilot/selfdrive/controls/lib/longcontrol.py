@@ -7,6 +7,12 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
+# Below this speed, a braking plan is never turned into throttle by the PID integral.
+# The planner only asks to stop below 0.3 m/s (drive_helpers.should_stop), so without this an
+# integral built up while braking can hold the car at a crawl just above that, rolling toward a
+# stopped lead (route 86a69c7afc58c683/0000008f: 0.375 m/s with accel +0.05 for a target of -0.13).
+CRAWL_GUARD_SPEED = 1.0  # m/s
+
 LongCtrlState = car.CarControl.Actuators.LongControlState
 
 
@@ -75,6 +81,10 @@ class LongControl:
       error = a_target - CS.aEgo
       output_accel = self.pid.update(error, speed=CS.vEgo,
                                      feedforward=a_target)
+      if a_target < 0. and CS.vEgo < CRAWL_GUARD_SPEED:
+        # crawl guard: drop any positive integral and never ask for less braking than the plan
+        self.pid.i = min(self.pid.i, 0.)
+        output_accel = min(output_accel, a_target)
 
     self.last_output_accel = np.clip(output_accel, accel_limits[0], accel_limits[1])
     return self.last_output_accel
