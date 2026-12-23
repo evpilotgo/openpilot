@@ -36,6 +36,12 @@ def _ice_candidates(sdp: str) -> list[str]:
 # RTP header extension asking the viewer for no playout delay: each frame is shown as soon as it is decoded
 PLAYOUT_DELAY_URI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
 
+# off: a 0/0 playout delay puts Android's WebRTC (the RiView app on head units and phones) in its
+# low-latency mode, and RiView's video often stayed black after connecting while the data kept
+# coming (sync and dev since 2026-12-17). It saved Safari about 17 ms; turn it back on only for
+# viewers known to handle it
+OPVIEW_ZERO_PLAYOUT_DELAY = False
+
 
 def playout_delay_id(offer_sdp: str) -> int | None:
   """the id the viewer offered for the playout-delay extension; only one-byte header ids (1-14) can be sent"""
@@ -118,7 +124,7 @@ class StreamSession:
   async def get_answer(self):
     answer = await self.stream.start()
     # opview: the viewer shows each frame as soon as it is decoded, instead of holding frames back to smooth Wi-Fi jitter
-    ext_id = playout_delay_id(self.offer_sdp) if self.opview else None
+    ext_id = playout_delay_id(self.offer_sdp) if self.opview and OPVIEW_ZERO_PLAYOUT_DELAY else None
     if ext_id is not None:
       for _, _, rtp_config in self.stream._track_state:
         rtp_config.playout_delay_id = ext_id
