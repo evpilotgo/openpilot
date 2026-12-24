@@ -32,6 +32,7 @@ from openpilot.selfdrive.navigation.rivian_feed import (
   APOLLO_CLIENT_NAME, GRAPHQL_WEBSOCKET, NAV_TOPICS, RIVIAN_DIR, SESSION_FILE, STATUS_FILE,
   SUBSCRIPTION_QUERY, TRIP_INFO, USER_AGENT, DecodeError, DestinationWriter, TripTracker, decode_frame,
 )
+from openpilot.selfdrive.navigation.rivian_vehicle import VEHICLE_TOPICS, DriveLog, VehicleState, decode_vehicle_frame
 
 ACK_TIMEOUT = 15.0
 QUIET_RESUBSCRIBE = 60.0     # rivian-python-client resubscribes after a quiet minute; so do we
@@ -43,25 +44,14 @@ FORBIDDEN = 4403
 DEAD_LINK_S = 20             # give up on a connection whose other end stopped answering, like athenad's keepalive
 STATUS_WRITE_S = 30.0   # "last heard from Rivian" goes to flash at most this often
 
-# Probe (off unless /data/rivian/probe_topics exists): a second subscription on the same websocket to more of
+# A second subscription on the same websocket, to Rivian's vehicle topics: battery, range, tires and more for RiView
+# (rivian_vehicle.py), on whenever the bridge runs. Errors on it never touch navigation.
+# Probe (off unless /data/rivian/probe_topics exists): also logs which of those topics arrive, and how often. Original note:
+# a second subscription on the same websocket to more of
 # Rivian's vehicle topics, to see which ones stream while driving, for RiView's Details view. Only topic names,
 # frame counts and payload sizes are logged, once a minute; never a value. Errors on it never touch navigation.
 PROBE_FLAG = os.path.join(RIVIAN_DIR, "probe_topics")
-PROBE_TOPICS = [
-  "energy.high_voltage.battery_state",      # charge %, pack kWh, cell temperatures
-  "energy.low_voltage.battery_state",       # 12 V health
-  "dynamics.vehicle.range",                 # range, low-range threshold, cold impact
-  "dynamics.vehicle.efficiency",            # Wh/km and its recent history
-  "dynamics.vehicle.mass_estimate",         # kg
-  "dynamics.vehicle.drive_mode",            # drive mode, cold-limited regen / acceleration
-  "dynamics.vehicle.gear",
-  "dynamics.vehicle.odometer",
-  "dynamics.tires.state",                   # pressure and status per tire
-  "dynamics.brakes.fluid_level",
-  "comfort.cabin.cabin_temperatures",       # outside, inside, set point
-  "body.trailer.state",
-  "vehicle.power.state",
-]
+PROBE_TOPICS = VEHICLE_TOPICS   # the vehicle data's own subscription, which the probe counts
 PROBE_LOG_S = 60.0
 PROBE_SHORT_S = 30.0   # two subscribed connections shorter than this with the probe on: the probe goes off this drive
 
@@ -130,7 +120,8 @@ class Bridge:
   def __init__(self, session: dict[str, Any], params: Any, log: Callable[..., None],
                status: StatusFile, ws_url: str = GRAPHQL_WEBSOCKET,
                clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time,  # noqa: TID251 - see below
-               sleep: Callable[[float], None] = time.sleep, probe: bool | None = None) -> None:
+               sleep: Callable[[float], None] = time.sleep, probe: bool | None = None,
+               vehicle: VehicleState | None = None, speed: Callable[[], float | None] | None = None) -> None:
     # two clocks: [clock] times the bridge itself (deadlines, backoff, the connect limit) and can't jump; [wall] is
     # compared with the epoch timestamps in Rivian's frames (the trip tracker's freshness checks) and shown to the user
     self.session = session
@@ -154,6 +145,11 @@ class Bridge:
     self.nav_counts: dict[str, int] = {}           # navigation frames this minute, to compare against
     self.probe_since = self.clock()
     self.probe_short = 0
+    # RiView's vehicle data, and the comma's speed (m/s) for each drive's distance; both None in most tests
+    self.vehicle = vehicle
+    self.speed = speed
+    self.extra_on = True   # the second subscription; off for the drive after two short connections
+    self._speed_at: float | None = None
 
   # -- trip handling -----------------------------------------------------------
 
@@ -167,6 +163,24 @@ class Bridge:
     if desc != self.last_desc:
       self.last_desc = desc
       self.status.update(trip=desc)
+    self.tick_vehicle()
+
+  def tick_vehicle(self, force: bool = False) -> None:
+    """this drive's distance from the comma's speed, and RiView's live file"""
+    v = self.vehicle
+    if v is None:
+      return
+    now = self.clock()
+    if v.drives is not None and self.speed is not None:
+      try:
+        mps = self.speed()
+      except Exception:
+        mps = None
+      if mps is not None and self._speed_at is not None:
+        v.drives.add_distance(mps * min(now - self._speed_at, 2.0))
+      self._speed_at = now
+      v.drives.save(now, force=force)
+    v.write(now, force=force)
 
   def handle_text(self, ws: Any, text: str) -> str | None:
     """Returns "auth" when Rivian ends the session, "closed" when the subscription ends, or "next" on frame data."""
@@ -174,7 +188,7 @@ class Bridge:
       msg = json.loads(text)
     except ValueError:
       return None
-    if self.probe and isinstance(msg, dict) and msg.get("id") == self.probe_id:
+    if self.extra() and isinstance(msg, dict) and msg.get("id") == self.probe_id:
       self.handle_probe(msg)
       return None
     kind = msg.get("type")
@@ -204,6 +218,11 @@ class Bridge:
     return None
 
   def on_frame(self, frame: dict[str, Any]) -> None:
+    if self.vehicle is not None:
+      try:
+        self.vehicle.on_trip(str(frame.get("rvm")), frame.get("payload") or "", self.wall())
+      except Exception as err:  # the app's view of the trip never gets in navigation's way
+        self.log("rivian_bridge.trip_view_failed", error=type(err).__name__)
     if self.probe:
       rvm = str(frame.get("rvm"))[:80]
       self.nav_counts[rvm] = self.nav_counts.get(rvm, 0) + 1
@@ -229,7 +248,10 @@ class Bridge:
     self.status.update(last_frame_at=now)
     self.update()
 
-  # -- probe -------------------------------------------------------------------
+  # -- the vehicle data's subscription (and the probe that counts it) -----------
+
+  def extra(self) -> bool:
+    return self.extra_on and (self.probe or self.vehicle is not None)
 
   def probe_subscribe_msg(self) -> str:
     return json.dumps({"id": self.probe_id, "type": "subscribe", "payload": {
@@ -249,6 +271,13 @@ class Bridge:
         count = self.probe_counts.setdefault(str(frame.get("rvm"))[:80], [0, 0])
         count[0] += 1
         count[1] += len(frame.get("payload") or "")
+        if self.vehicle is not None:
+          try:
+            decoded = decode_vehicle_frame(frame)
+            if decoded is not None:
+              self.vehicle.on_vehicle(decoded[1], self.wall())
+          except Exception as err:  # a bad frame is skipped, never fatal
+            self.log("rivian_bridge.vehicle_decode_failed", error=type(err).__name__)
     elif kind in ("error", "complete"):
       raw = msg.get("payload")
       errors = raw if isinstance(raw, list) else [raw] if isinstance(raw, dict) else []
@@ -328,7 +357,7 @@ class Bridge:
                 ws.send(self.subscribe_msg())
                 self.status.update(state="listening")
                 self.log("rivian_bridge.subscribed")
-                if self.probe:
+                if self.extra():
                   self.probe_id = str(uuid.uuid4())
                   self.probe_since = self.clock()
                   ws.send(self.probe_subscribe_msg())
@@ -407,11 +436,12 @@ class Bridge:
       self.connects.append(now)
       self.status.update(state="connecting", connects_last_hour=len(self.connects))
       outcome, lasted = self.connect_once()
-      if self.probe and 0 < lasted < PROBE_SHORT_S and outcome != "auth":
-        # in case Rivian ends connections over the probe's subscription: navigation comes first
+      if self.extra() and 0 < lasted < PROBE_SHORT_S and outcome != "auth":
+        # in case Rivian ends connections over the vehicle subscription: navigation comes first
         self.probe_short += 1
         if self.probe_short >= 2:
           self.probe = False
+          self.extra_on = False
           self.log("rivian_bridge.probe_disabled")
       if outcome == "auth":
         self.status.update(state="signed_out", signed_out_token=tid)
@@ -438,7 +468,15 @@ def main() -> None:
     cloudlog.warning("rivian_bridge: no usable session in %s", RIVIAN_DIR)
     while True:
       time.sleep(60)
-  Bridge(session, Params(), log, status).run()
+  # RiView's vehicle data, and each drive's distance from the comma's own speed
+  from openpilot.cereal import messaging
+  sm = messaging.SubMaster(["carState"])
+
+  def speed() -> float | None:
+    sm.update(0)
+    return float(sm["carState"].vEgo) if sm.seen["carState"] else None
+
+  Bridge(session, Params(), log, status, vehicle=VehicleState(DriveLog()), speed=speed).run()
 
 
 if __name__ == "__main__":

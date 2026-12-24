@@ -602,3 +602,50 @@ def test_without_the_probe_nothing_changes(tmp_path):
   mono[0] = 120.0
   b.probe_flush(force=True)
   assert logs == [("rivian_bridge.subscription_error", {})]   # navigation's own handling, no probe lines
+
+
+# ---- RiView's vehicle data on the bridge's second subscription ----
+
+def test_bridge_feeds_vehicle_data_and_the_trip_to_the_live_file(tmp_path, monkeypatch):
+  from openpilot.selfdrive.navigation import rivian_bridge as rb
+  from openpilot.selfdrive.navigation import rivian_vehicle as rv
+  live = str(tmp_path / "live.json")
+  monkeypatch.setattr(rv, "LIVE_FILE", live)
+  mono = [0.0]
+  vehicle = rv.VehicleState(rv.DriveLog(str(tmp_path / "drives.json")))
+  orig_write = vehicle.write
+  vehicle.write = lambda now, path=live, force=False: orig_write(now, path, force)
+  b = rb.Bridge({"user_session_token": "t", "vehicle_id": "V9"}, FakeParams(), lambda e, **kw: None,
+                rb.StatusFile(str(tmp_path / "status.json")), clock=lambda: mono[0], wall=lambda: NOW,
+                sleep=lambda s: None, vehicle=vehicle, speed=lambda: 20.0)
+  assert b.extra() and not b.probe   # the vehicle subscription is on without the probe flag
+  assert json.loads(b.probe_subscribe_msg())["payload"]["variables"]["rvms"] == rv.VEHICLE_TOPICS
+
+  def vehicle_frame(rvm, raw):
+    b.handle_text(None, json.dumps({"id": b.probe_id, "type": "next", "payload": {"data": {"parallaxMessages": {
+      "rvm": rvm, "payload": base64.b64encode(raw).decode()}}}}))
+
+  vehicle_frame(rv.BATTERY, f_bytes(1, f_double(1, 78.0) + f_double(2, 100.0)))
+  vehicle_frame(rv.MASS, f_int(1, 3315))
+  vehicle_frame(rv.MASS, b"\xff")   # garbage is skipped
+  b.tick_vehicle()
+  mono[0] = 1.5
+  vehicle_frame(rv.BATTERY, f_bytes(1, f_double(1, 77.9) + f_double(2, 99.9)))
+  # a navigation frame reaches navigation and the app's view of the trip
+  raw = trip_info(place(39.75, -105.0, "Denver"))
+  assert b.handle_text(None, json.dumps({"id": b.sub_id, "type": "next", "payload": {"data": {"parallaxMessages": {
+    "rvm": TRIP_INFO, "timestamp": str(NOW * 1000), "payload": base64.b64encode(raw).decode()}}}})) == "next"
+  b.tick_vehicle(force=True)
+  data = json.load(open(live))
+  assert data["soc"] == 77.9 and data["massKg"] == 3315
+  assert data["driveKm"] == 0.03 and data["driveKwh"] == 0.1   # 20 m/s for 1.5 s
+  assert data["trip"]["stops"][0]["name"] == "Denver"
+  assert b.writer.params.store.get("NavDestination")
+
+
+def test_without_vehicle_data_or_probe_there_is_no_second_subscription(tmp_path):
+  from openpilot.selfdrive.navigation import rivian_bridge as rb
+  b = rb.Bridge({"user_session_token": "t", "vehicle_id": "v"}, FakeParams(), lambda *a, **k: None,
+                rb.StatusFile(str(tmp_path / "status.json")), probe=False)
+  assert not b.extra()
+  b.tick_vehicle()   # nothing to do
