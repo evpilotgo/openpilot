@@ -107,8 +107,9 @@ class LongitudinalPlannerSP:
     self.events_sp.clear()
     self.e2e_alerts_helper.update(sm, self.events_sp)
 
-    # the last plan's speeds pick the buffer at each node, so a planned stop gets the stop gap
-    self.mpc.follow_buffer_removed = self.follow_buffer.update(self.mpc.x_sol[:, 1])
+    # full buffer while the lead brakes hard at speed or the last solve predicted a collision (see follow_buffer.py)
+    self.mpc.follow_buffer_removed = self.follow_buffer.update(self.mpc.x_sol[:, 1], sm['carState'].vEgo,
+                                                               sm['radarState'].leadOne, self.mpc.crash_cnt > 0)
 
   def publish_longitudinal_plan_sp(self, sm: messaging.SubMaster, pm: messaging.PubMaster) -> None:
     plan_sp_send = messaging.new_message('longitudinalPlanSP')
