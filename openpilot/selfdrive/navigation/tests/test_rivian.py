@@ -503,3 +503,102 @@ def test_logs_what_rivian_sends_without_locations(tmp_path):
   trip(f_str(1, "id") + f_bytes(3, f_bytes(3, place(33.123, -97.456, "Home"))))
   assert [(e.split(".")[1], kw) for e, kw in logs[:3]] == [("feed_error", {"error": "FORBIDDEN"}), ("trip_info", {"stops": 0}), ("trip_info", {"stops": 1})]
   assert not any(x in str(logs) for x in ("33.1", "97.4", "Home", "secret"))
+
+
+# ---- probe (off unless /data/rivian/probe_topics exists) ----
+
+def _probe_bridge(tmp_path, logs, mono, probe=True):
+  from openpilot.selfdrive.navigation import rivian_bridge as rb
+  return rb.Bridge({"user_session_token": "t", "vehicle_id": "V9"}, FakeParams(), lambda e, **kw: logs.append((e, kw)),
+                   rb.StatusFile(str(tmp_path / "status.json")), clock=lambda: mono[0], wall=lambda: NOW,
+                   sleep=lambda s: mono.__setitem__(0, mono[0] + s), probe=probe)
+
+
+def test_probe_is_off_without_the_flag_file(tmp_path, monkeypatch):
+  from openpilot.selfdrive.navigation import rivian_bridge as rb
+  monkeypatch.setattr(rb, "PROBE_FLAG", str(tmp_path / "probe_topics"))
+  b = rb.Bridge({"user_session_token": "t", "vehicle_id": "v"}, FakeParams(), lambda *a, **k: None,
+                rb.StatusFile(str(tmp_path / "status.json")))
+  assert not b.probe
+  (tmp_path / "probe_topics").write_text("")
+  b = rb.Bridge({"user_session_token": "t", "vehicle_id": "v"}, FakeParams(), lambda *a, **k: None,
+                rb.StatusFile(str(tmp_path / "status.json")))
+  assert b.probe
+
+
+def test_probe_subscribes_its_own_topics_for_the_chosen_vehicle(tmp_path):
+  from openpilot.selfdrive.navigation import rivian_bridge as rb
+  b = _probe_bridge(tmp_path, [], [0.0])
+  msg = json.loads(b.probe_subscribe_msg())
+  assert msg["id"] == b.probe_id != b.sub_id
+  assert msg["payload"]["variables"] == {"vehicleId": "V9", "rvms": rb.PROBE_TOPICS}
+  assert not set(rb.PROBE_TOPICS) & set(rb.NAV_TOPICS)
+
+
+def test_probe_counts_frames_and_logs_no_values(tmp_path):
+  logs, mono = [], [0.0]
+  b = _probe_bridge(tmp_path, logs, mono)
+
+  def probe(rvm, payload):
+    return b.handle_text(None, json.dumps({"id": b.probe_id, "type": "next",
+                                           "payload": {"data": {"parallaxMessages": {"rvm": rvm, "payload": payload}}}}))
+
+  assert probe("dynamics.tires.state", "QUJD") is None   # never "next": the probe's frames don't count as navigation data
+  probe("dynamics.tires.state", "QUJDRA==")
+  probe("energy.high_voltage.battery_state", "secret-soc-81")
+  # a navigation frame on the other subscription still goes to navigation, and is counted for comparison
+  raw = trip_info(place(33.123, -97.456, "Home"))
+  assert b.handle_text(None, json.dumps({"id": b.sub_id, "type": "next", "payload": {"data": {"parallaxMessages": {
+    "rvm": TRIP_INFO, "timestamp": str(NOW * 1000), "payload": base64.b64encode(raw).decode()}}}})) == "next"
+  b.probe_flush()
+  assert not [e for e, _ in logs if e == "rivian_bridge.probe"]   # not yet a minute
+  mono[0] = 61.0
+  b.probe_flush()
+  line = [kw for e, kw in logs if e == "rivian_bridge.probe"][-1]
+  assert line == {"seconds": 61, "frames": {"dynamics.tires.state": 2, "energy.high_voltage.battery_state": 1},
+                  "chars": {"dynamics.tires.state": 12, "energy.high_voltage.battery_state": 13}, "nav": {TRIP_INFO: 1}}
+  assert not any(x in str(logs) for x in ("33.1", "97.4", "Home", "secret", "QUJD"))
+  # the next minute starts from nothing, and an empty minute is still logged
+  mono[0] = 122.0
+  b.probe_flush()
+  assert [kw for e, kw in logs if e == "rivian_bridge.probe"][-1] == {"seconds": 61, "frames": {}, "chars": {}, "nav": {}}
+
+
+def test_probe_errors_never_end_navigation(tmp_path):
+  logs = []
+  b = _probe_bridge(tmp_path, logs, [0.0])
+  assert b.handle_text(None, json.dumps({"id": b.probe_id, "type": "error",
+                                         "payload": [{"message": "x", "extensions": {"code": "BAD_USER_INPUT"}}]})) is None
+  assert b.handle_text(None, json.dumps({"id": b.probe_id, "type": "complete"})) is None
+  assert b.handle_text(None, json.dumps({"id": b.probe_id, "type": "next",
+                                         "payload": {"errors": [{"extensions": {"code": "FORBIDDEN"}}]}})) is None
+  assert [e.split(".")[1] for e, _ in logs] == ["probe_ended", "probe_ended", "probe_error"]
+  assert logs[0][1] == {"kind": "error", "errors": ["BAD_USER_INPUT"]}
+  # navigation's own messages behave as before
+  assert b.handle_text(None, json.dumps({"type": "complete", "id": b.sub_id})) == "closed"
+
+
+def test_probe_goes_off_after_two_short_connections(tmp_path):
+  logs, mono = [], [0.0]
+  b = _probe_bridge(tmp_path, logs, mono)
+  outcomes = iter([("closed", 5.0), ("closed", 0.0), ("closed", 8.0), ("closed", 500.0)])
+  calls = []
+
+  def connect_once():
+    calls.append(b.probe)
+    return next(outcomes)
+
+  b.connect_once = connect_once
+  b.run(stop=lambda: len(calls) >= 4)
+  # an unsubscribed attempt (0 s) doesn't count; the second short one turns the probe off
+  assert calls == [True, True, True, False]
+  assert ("rivian_bridge.probe_disabled", {}) in logs
+
+
+def test_without_the_probe_nothing_changes(tmp_path):
+  logs, mono = [], [0.0]
+  b = _probe_bridge(tmp_path, logs, mono, probe=False)
+  assert b.handle_text(None, json.dumps({"id": b.probe_id, "type": "error", "payload": {"message": "boom"}})) == "closed"
+  mono[0] = 120.0
+  b.probe_flush(force=True)
+  assert logs == [("rivian_bridge.subscription_error", {})]   # navigation's own handling, no probe lines
