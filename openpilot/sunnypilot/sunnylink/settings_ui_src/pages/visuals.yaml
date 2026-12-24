@@ -72,6 +72,29 @@ sections:
     - type: capability
       field: device_type
       equals: mici
+  - key: EvieMode
+    widget: multiple_button
+    title: Evie Mode (comma four)
+    description: Friendly eyes instead of the road view. They follow the drive, and alerts still take over the screen.
+    options:
+    - value: 0
+      label: 'Off'
+    - value: 1
+      label: With RiView
+    - value: 2
+      label: Always
+    visibility:
+    - type: capability
+      field: device_type
+      equals: mici
+  - key: EvieSpeedPills
+    widget: toggle
+    title: Evie Speed Pills (comma four)
+    description: Show the max speed and speed limit next to the eyes.
+    visibility:
+    - type: capability
+      field: device_type
+      equals: mici
 - id: developer_ui
   title: Developer UI Info
   description: Speedometer and debug display options

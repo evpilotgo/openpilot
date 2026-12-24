@@ -27,6 +27,14 @@ class DrivingLayoutMici(NavScroller):
     always_show_set_speed_toggle = BigParamControl("always show set speed", "AlwaysShowSetSpeed",
                                                    description="Keep a small set speed in the top corner while engaged,\n" +
                                                                "instead of hiding it a few seconds after a change.")
+    # EVPilot: eyes instead of the road view
+    self._evie_mode_toggle = BigMultiParamToggle("evie mode", "EvieMode", ["off", "with riview", "always"],
+                                                 description="Friendly eyes instead of the road view. They follow the drive,\n" +
+                                                             "and alerts still take over the screen.\n" +
+                                                             "With riview: only while RiView is showing the road.")
+    evie_speed_pills_toggle = BigParamControl("evie speed pills", "EvieSpeedPills",
+                                              description="Show the max speed and speed limit next to the eyes.")
+    evie_speed_pills_toggle.set_visible(lambda: self._evie_mode_toggle.value != "off")
     # EVPilot: Blendful and Lane Guard both add steering on top of the model, so only one can be on
     self._lane_centering_toggle = BigMultiParamToggle("lane centering", "LaneCentering", ["off", "blendful", "lane guard"],
                                                       description="Off: the model steers on its own.\n" +
@@ -43,6 +51,8 @@ class DrivingLayoutMici(NavScroller):
       self._initial_cruise_speed,
       self._lane_centering_toggle,
       always_show_set_speed_toggle,
+      self._evie_mode_toggle,
+      evie_speed_pills_toggle,
       always_on_dm_toggle,
       ldw_toggle,
       enable_openpilot,
@@ -52,6 +62,7 @@ class DrivingLayoutMici(NavScroller):
     self._refresh_toggles = (
       ("IsLdwEnabled", ldw_toggle),
       ("AlwaysShowSetSpeed", always_show_set_speed_toggle),
+      ("EvieSpeedPills", evie_speed_pills_toggle),
       ("AlwaysOnDM", always_on_dm_toggle),
       ("OpenpilotEnabledToggle", enable_openpilot),
     )
@@ -82,6 +93,7 @@ class DrivingLayoutMici(NavScroller):
     ui_state.update_params()
     self._initial_cruise_speed.refresh()
     self._lane_centering_toggle._load_value()  # mirror a change made from sunnylink or the 3X UI
+    self._evie_mode_toggle._load_value()
 
     if ui_state.CP is not None:
       self._personality_toggle.set_visible(ui_state.has_longitudinal_control)
