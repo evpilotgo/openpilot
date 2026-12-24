@@ -33,6 +33,12 @@ class EvieMode(IntEnum):
   ALWAYS = 2
 
 
+class EvieStyle(IntEnum):
+  ROUND = 0
+  BRIGHT = 1
+  DOTS = 2
+
+
 VIEWER_CHECK_INTERVAL = 0.25  # s
 VIEWER_HOLD = 3.0  # s RiView has to be watching before the eyes replace the road
 YAW_AHEAD_IDX = 16  # 2.5 s into the model's plan
@@ -42,6 +48,7 @@ STERN = {'gaze_x': 0., 'gaze_y': 0., 'roll': 0., 'open': 1., 'lid': .2, 'tilt': 
 W, H = 536, 240
 EYE_W, EYE_H, EYE_SPACING = 128, 142, 88
 IRIS_R = 43
+DOT_SPACING, DOT_R = 13, 4.8
 GREEN = (75, 227, 154)
 GREY = (141, 149, 146)
 AMBER = (255, 176, 32)
@@ -55,17 +62,21 @@ PILL_SHIFT, PILL_SHRINK = 34, .12
 
 _SWEEP = np.sin(np.linspace(-math.pi / 2, math.pi / 2, 33))  # x samples, denser where the curves are steep
 
+_DOT_GRID = np.stack(np.meshgrid((np.arange(-20, 20) + .5) * DOT_SPACING, (np.arange(-9, 9) + .5) * DOT_SPACING), axis=-1).reshape(-1, 2)
+
+_DOT_RING = np.column_stack((np.cos(np.linspace(0, 2 * math.pi, 15)), np.sin(np.linspace(0, 2 * math.pi, 15))))
+
 
 class Eye:
   """One eye's outline, as the top and bottom of what shows between the lids at any x"""
-  def __init__(self, side: int, p: dict[str, float], blink: float):
+  def __init__(self, side: int, p: dict[str, float], blink: float, travel: tuple[float, float], min_height: float = 9.):
     near = 1 + .13 * p['gaze_x'] * side
     self.side = side
     self.near = near
     self.w = EYE_W * p['size'] * near
-    self.h = max(9., EYE_H * p['size'] * p['open'] * near * (1 - blink))
-    self.x = side * EYE_SPACING * p['size'] + p['gaze_x'] * 30
-    self.y = p['gaze_y'] * 14
+    self.h = max(min_height, EYE_H * p['size'] * p['open'] * near * (1 - blink))
+    self.x = side * EYE_SPACING * p['size'] + p['gaze_x'] * travel[0]
+    self.y = p['gaze_y'] * travel[1]
     self.r = min(self.w, self.h) * .46
     self._p = p
 
@@ -82,6 +93,11 @@ class Eye:
   def outline(self) -> np.ndarray:
     x = self.x + self.w / 2 * _SWEEP
     return _band(x, *self.span(x))
+
+  def contains(self, points: np.ndarray) -> np.ndarray:
+    x, y = points[:, 0], points[:, 1]
+    top, bottom = self.span(x)
+    return (np.abs(x - self.x) <= self.w / 2) & (y >= top) & (y <= bottom) & (bottom > top)
 
   def disc(self, cx: float, cy: float, r: float) -> np.ndarray | None:
     """A disc, cut off by the lids and the sides of the eye"""
@@ -255,8 +271,18 @@ class Evie(Widget):
         _fill_smooth(rect, points @ turn + center, color)
 
     iris_color = _color(self._color)
+    if ui_state.evie_style in (EvieStyle.BRIGHT, EvieStyle.DOTS):
+      # no pupils, so the whole eye travels further. less next to the pills, to stay clear of the edge markers
+      travel = (46 - 18 * pills, 26)
+      for side in (-1, 1):
+        if ui_state.evie_style == EvieStyle.BRIGHT:
+          fill(Eye(side, p, blink, travel).outline(), iris_color)
+        else:
+          self._draw_dots(rect, Eye(side, p, blink, travel, min_height=DOT_SPACING + 1), turn, scale, center, iris_color)
+      return
+
     for side in (-1, 1):
-      eye = Eye(side, p, blink)
+      eye = Eye(side, p, blink, (30, 14))
       fill(eye.outline(), SCLERA)
       r = IRIS_R * p['size'] * eye.near
       x, y = eye.x + p['gaze_x'] * 23 - side * 5, eye.y + p['gaze_y'] * 36
@@ -264,6 +290,19 @@ class Evie(Widget):
       fill(eye.disc(x, y, r * .68 * p['pupil']), PUPIL)
       fill(eye.disc(x + r * .3, y - r * .36, r * .24), rl.WHITE)
       fill(eye.disc(x - r * .28, y + r * .3, r * .1), rl.WHITE)
+
+  @staticmethod
+  def _draw_dots(rect: rl.Rectangle, eye: Eye, turn: np.ndarray, scale: float, center: np.ndarray, color: rl.Color) -> None:
+    """The dots stay on their grid, like on a dot matrix, and the eye moves over it"""
+    grid = _DOT_GRID[eye.contains(_DOT_GRID @ turn.T / scale)] * scale + center
+    if not len(grid):
+      return
+    # all dots in one polygon: out to each dot and back along the same line, which leaves nothing in between.
+    # hundreds of circles would be a slow draw call each
+    for grow, alpha in ((1 / 3, .5), (-1 / 3, 1.)):
+      rings = grid[:, None] + _DOT_RING * (DOT_R * scale + grow)
+      path = np.concatenate((rings, np.broadcast_to(grid[0], (len(grid), 1, 2))), axis=1).reshape(-1, 2)
+      draw_polygon(rect, path, color=rl.Color(color.r, color.g, color.b, round(color.a * alpha)))
 
   def _draw_edge(self, rect: rl.Rectangle, now: float) -> None:
     alpha = self._edge_alpha.x * (1 - self._small.x)

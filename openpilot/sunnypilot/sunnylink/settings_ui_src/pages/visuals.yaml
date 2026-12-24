@@ -87,6 +87,21 @@ sections:
     - type: capability
       field: device_type
       equals: mici
+  - key: EvieStyle
+    widget: multiple_button
+    title: Evie Style (comma four)
+    description: 'Round: white eyes with pupils. Bright: solid glowing eyes. Dots: eyes made of dots.'
+    options:
+    - value: 0
+      label: Round
+    - value: 1
+      label: Bright
+    - value: 2
+      label: Dots
+    visibility:
+    - type: capability
+      field: device_type
+      equals: mici
   - key: EvieSpeedPills
     widget: toggle
     title: Evie Speed Pills (comma four)

@@ -32,6 +32,11 @@ class DrivingLayoutMici(NavScroller):
                                                  description="Friendly eyes instead of the road view. They follow the drive,\n" +
                                                              "and alerts still take over the screen.\n" +
                                                              "With riview: only while RiView is showing the road.")
+    self._evie_style_toggle = BigMultiParamToggle("evie style", "EvieStyle", ["round", "bright", "dots"],
+                                                  description="Round: white eyes with pupils.\n" +
+                                                              "Bright: solid glowing eyes.\n" +
+                                                              "Dots: eyes made of dots.")
+    self._evie_style_toggle.set_visible(lambda: self._evie_mode_toggle.value != "off")
     evie_speed_pills_toggle = BigParamControl("evie speed pills", "EvieSpeedPills",
                                               description="Show the max speed and speed limit next to the eyes.")
     evie_speed_pills_toggle.set_visible(lambda: self._evie_mode_toggle.value != "off")
@@ -52,6 +57,7 @@ class DrivingLayoutMici(NavScroller):
       self._lane_centering_toggle,
       always_show_set_speed_toggle,
       self._evie_mode_toggle,
+      self._evie_style_toggle,
       evie_speed_pills_toggle,
       always_on_dm_toggle,
       ldw_toggle,
@@ -94,6 +100,7 @@ class DrivingLayoutMici(NavScroller):
     self._initial_cruise_speed.refresh()
     self._lane_centering_toggle._load_value()  # mirror a change made from sunnylink or the 3X UI
     self._evie_mode_toggle._load_value()
+    self._evie_style_toggle._load_value()
 
     if ui_state.CP is not None:
       self._personality_toggle.set_visible(ui_state.has_longitudinal_control)
