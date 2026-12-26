@@ -163,6 +163,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"BlinkerLateralReengageDelay", {PERSISTENT | BACKUP, INT, "0"}},  // seconds
     {"BlinkerMinLateralControlSpeed", {PERSISTENT | BACKUP, INT, "20"}},  // MPH or km/h
     {"BlinkerPauseLateralControl", {PERSISTENT | BACKUP, INT, "0"}},
+    {"BluetoothAllowed", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"BluetoothEnabled", {PERSISTENT, BOOL, "0"}},
     {"Brightness", {PERSISTENT | BACKUP, INT, "0"}},
     {"CarList", {PERSISTENT, JSON}},
     {"CarParamsSP", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, BYTES}},
@@ -182,6 +184,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"GreenLightAlert", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"HasAcceptedTermsSP", {PERSISTENT, STRING, "0"}},
     {"HideVEgoUI", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"EvieMode", {PERSISTENT | BACKUP, INT, "0"}},  // EVPilot: eyes instead of the road view on the comma four. 0 off, 1 while RiView is watching, 2 always
+    {"EvieStyle", {PERSISTENT | BACKUP, INT, "0"}},  // 0 round, 1 bright, 2 dots
+    {"EvieSpeedPills", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"AlwaysShowSetSpeed", {PERSISTENT | BACKUP, BOOL, "0"}},  // EVPilot: comma four keeps a compact set speed on screen
     {"IntelligentCruiseButtonManagement", {PERSISTENT | BACKUP , BOOL}},
     {"InteractivityTimeout", {PERSISTENT | BACKUP, INT, "0"}},
@@ -242,6 +247,11 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SunnylinkDongleId", {PERSISTENT, STRING}},
     {"SunnylinkdPid", {PERSISTENT, INT}},
     {"SunnylinkEnabled", {PERSISTENT, BOOL, "1"}},
+    {"SunnylinkLocalConnectPhoneRequest", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
+    {"SunnylinkLocalConnectPhoneWindow", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
+    {"SunnylinkLocalBleGrants", {PERSISTENT | DONT_LOG, JSON}},
+    {"SunnylinkLocalBleKey", {PERSISTENT | DONT_LOG, BYTES}},
+    {"SunnylinkLocalBluetoothStatus", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"SunnylinkTempFault", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL, "0"}},
 
     // Backup Manager params

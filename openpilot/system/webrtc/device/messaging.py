@@ -4,6 +4,7 @@ import logging
 from typing import Any
 
 import capnp
+import os
 import time
 
 from opendbc.car.structs import car
@@ -12,6 +13,23 @@ from openpilot.common.params import Params
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_centering import LaneCentering, get_lane_centering
 from openpilot.system.webrtc import opview_slim
 from openpilot.system.webrtc.opview_nav import nav_destination
+from openpilot.selfdrive.navigation.rivian_vehicle import LIVE_FILE, read_live
+
+# Rivian power split (RiView's TRUCK/SUV page): 0x1E0 on the car bus carries two torque-like values, rear in bytes 4-5 and
+# front in bytes 6-7 (big-endian), about this much at zero torque and rising with drive torque. Undocumented: worked out
+# from route c17ea97dc5472650/00000047 (quad motor); which is front is a best guess (front takes more regen).
+POWER_SPLIT_ADDR = 0x1E0
+POWER_SPLIT_ZERO = 30150
+POWER_SPLIT_GAP_S = 0.1
+
+
+def power_split(can_msgs: Any) -> dict[str, int] | None:
+  """{front, rear} relative to zero torque from a can message's frames, or None when 0x1E0 isn't in them"""
+  for c in can_msgs:
+    if c.address == POWER_SPLIT_ADDR and c.src == 0 and len(c.dat) >= 8:
+      d = c.dat
+      return {"front": ((d[6] << 8) | d[7]) - POWER_SPLIT_ZERO, "rear": ((d[4] << 8) | d[5]) - POWER_SPLIT_ZERO}
+  return None
 
 
 class CerealOutgoingMessageProxy:
@@ -29,6 +47,8 @@ class CerealOutgoingMessageProxy:
     self.params = Params()
     self._last_sent: dict[str, float] = {}
     self._car: dict[str, Any] | None = None
+    self._live_mtime: float | None = None
+    self._can = messaging.sub_sock("can", conflate=True) if opview else None  # only the newest, for the power split
 
   def add_channel(self, channel):
     self.channels.append(channel)
@@ -59,6 +79,9 @@ class CerealOutgoingMessageProxy:
       cp = messaging.log_from_bytes(cp_bytes, car.CarParams)
       # maxLateralAccel: full scale of the torque bar, as on the comma
       self._car = {"CarBrand": cp.brand, "CarFlags": cp.flags, "CarMaxLateralAccel": round(cp.maxLateralAccel, 3)}
+      # R1T or R1S, from the VIN's model line (its 4th character), never the VIN itself
+      if cp.brand == "rivian":
+        self._car["CarModel"] = {"T": "R1T", "S": "R1S"}.get(cp.carVin[3:4], "")
     return {
       **(self._car or {"CarBrand": "", "CarFlags": 0}),
       **{k: self.params.get_bool(k) for k in ("IsMetric", "RoadNameToggle", "TrueVEgoUI", "ShowTurnSignals", "BlindSpot",
@@ -99,6 +122,32 @@ class CerealOutgoingMessageProxy:
     if self.opview and now - self._last_sent.get("opviewParams", 0.) >= 1.:
       self._last_sent["opviewParams"] = now
       self._send("opviewParams", self._opview_params(), time.monotonic_ns())
+      self._send_rivian_state()
+
+    if self._can is not None and (self._car or {}).get("CarBrand") == "rivian" and \
+       now - self._last_sent.get("powerSplit", 0.) >= POWER_SPLIT_GAP_S:
+      self._last_sent["powerSplit"] = now
+      msg = messaging.recv_sock(self._can)
+      split = power_split(msg.can) if msg is not None else None
+      if split is not None:
+        self._send("powerSplit", split, msg.logMonoTime)
+
+  def _send_rivian_state(self):
+    """rivian_bridge's vehicle data (rivian_vehicle.py) when it has changed, with its age by the comma's clock"""
+    try:
+      mtime = os.path.getmtime(LIVE_FILE)
+    except OSError:
+      return
+    if mtime == self._live_mtime:
+      return
+    data = read_live()
+    if data is None:
+      return
+    self._live_mtime = mtime
+    at = data.get("at")
+    # the bridge stamps its frames with the epoch time, so the age is taken on that clock
+    data["ageS"] = round(max(time.time() - at, 0.0), 1) if isinstance(at, (int, float)) else None  # noqa: TID251
+    self._send("rivianState", data, time.monotonic_ns())
 
   async def run(self):
     while True:
