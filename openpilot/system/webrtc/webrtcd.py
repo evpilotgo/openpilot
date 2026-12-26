@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-import socket
+import re
 import time
 import argparse
 import asyncio
@@ -15,6 +15,8 @@ from urllib.parse import urlparse, parse_qs
 from typing import Any
 
 from openpilot.system.webrtc.opview_nav import set_nav_destination
+from openpilot.system.webrtc.opview_web import local_ip
+from openpilot.system.webrtc.viewer import ViewerHeartbeat
 from openpilot.system.webrtc.device.bitrate import LivestreamBitrateController
 from openpilot.system.webrtc.device.messaging import CerealIncomingMessageProxy, CerealOutgoingMessageProxy, DynamicPubMaster
 from openpilot.system.webrtc.helpers import StreamRequestBody
@@ -32,15 +34,32 @@ def _ice_candidates(sdp: str) -> list[str]:
 
 # socket trick: route lookup for 8.8.8.8 (nothing is sent or actually connected to)
 # return the source interfaces IP which is the default interface of the device
-def _default_route_ip() -> str | None:
-  s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-  try:
-    s.connect(("8.8.8.8", 53))  # selects a route, sends nothing
-    return s.getsockname()[0]
-  except OSError:
-    return None
-  finally:
-    s.close()
+# RTP header extension asking the viewer for no playout delay: each frame is shown as soon as it is decoded
+PLAYOUT_DELAY_URI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
+
+# off: a 0/0 playout delay puts Android's WebRTC (the RiView app on head units and phones) in its
+# low-latency mode, and RiView's video often stayed black after connecting while the data kept
+# coming (sync and dev since 2026-12-17). It saved Safari about 17 ms; turn it back on only for
+# viewers known to handle it
+OPVIEW_ZERO_PLAYOUT_DELAY = False
+
+
+def playout_delay_id(offer_sdp: str) -> int | None:
+  """the id the viewer offered for the playout-delay extension; only one-byte header ids (1-14) can be sent"""
+  m = re.search(r"^a=extmap:(\d+)(?:/\w+)? " + re.escape(PLAYOUT_DELAY_URI) + r"\s*$", offer_sdp, re.MULTILINE)
+  return int(m.group(1)) if m and 1 <= int(m.group(1)) <= 14 else None
+
+
+def with_playout_delay(answer_sdp: str, ext_id: int) -> str:
+  """the answer with the extension accepted in each video section (after its a=mid line)"""
+  out, video = [], False
+  for line in answer_sdp.split("\r\n"):
+    out.append(line)
+    if line.startswith("m="):
+      video = line.startswith("m=video")
+    elif video and line.startswith("a=mid:"):
+      out.append(f"a=extmap:{ext_id} {PLAYOUT_DELAY_URI}")
+  return "\r\n".join(out)
 
 
 class StreamSession:
@@ -53,7 +72,8 @@ class StreamSession:
     self.params = Params()
     self.is_body = "testJoystick" in body.bridge_services_in
 
-    builder = WebRTCAnswerBuilder(body.sdp, bind_address=_default_route_ip())
+    builder = WebRTCAnswerBuilder(body.sdp, bind_address=local_ip())
+    self.offer_sdp = body.sdp
 
     # create video tracks and add to sdp
     from openpilot.system.webrtc.device.video import LiveStreamVideoStreamTrack
@@ -103,7 +123,15 @@ class StreamSession:
     await self.post_run_cleanup()
 
   async def get_answer(self):
-    return await self.stream.start()
+    answer = await self.stream.start()
+    # opview: the viewer shows each frame as soon as it is decoded, instead of holding frames back to smooth Wi-Fi jitter
+    ext_id = playout_delay_id(self.offer_sdp) if self.opview and OPVIEW_ZERO_PLAYOUT_DELAY else None
+    if ext_id is not None:
+      for _, _, rtp_config in self.stream._track_state:
+        rtp_config.playout_delay_id = ext_id
+        rtp_config.playout_delay_min = rtp_config.playout_delay_max = 0
+      answer.sdp = with_playout_delay(answer.sdp, ext_id)
+    return answer
 
   def message_handler(self, message: bytes | str):
     try:
@@ -189,6 +217,9 @@ class StreamSession:
           self.background_tasks.append(asyncio.create_task(self.outgoing_bridge.run()))
       if self.bitrate_controller is not None:
         self.background_tasks.append(asyncio.create_task(self.bitrate_controller.run()))
+      if self.opview:
+        heartbeat = ViewerHeartbeat(self.stream.get_receiver_report_stats, lambda: self.video_enabled)
+        self.background_tasks.append(asyncio.create_task(heartbeat.run()))
 
       with cloudlog.ctx(session_id=self.identifier):
         cloudlog.warning("webrtcd.session.connected")

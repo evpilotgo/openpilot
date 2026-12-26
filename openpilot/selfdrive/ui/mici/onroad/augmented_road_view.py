@@ -24,6 +24,7 @@ from enum import IntEnum
 
 if gui_app.sunnypilot_ui():
   from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import HudRendererSP as HudRenderer
+  from openpilot.selfdrive.ui.sunnypilot.mici.onroad.evie import Evie
   from openpilot.selfdrive.ui.sunnypilot.ui_state import OnroadTimerStatus
 
 OpState = log.SelfdriveState.OpenpilotState
@@ -187,6 +188,7 @@ class AugmentedRoadView(CameraView):
     self._driver_state_renderer = DriverStateRenderer(background=False)
     self._status = StatusFade(0.1)
     self._confidence_ball = ConfidenceBall()
+    self._evie = Evie() if gui_app.sunnypilot_ui() else None
     self._offroad_label = UnifiedLabel("start the car", 46, FontWeight.DISPLAY,
                                        text_color=rl.Color(255, 255, 255, 255),
                                        alignment=TextAlignment.LEFT,
@@ -231,6 +233,11 @@ class AugmentedRoadView(CameraView):
       self._hud_renderer.set_wheel_critical_icon(False)
       self._driver_state_renderer.set_warning(False)
       self._render_left_panel(False)
+      return
+
+    evie_phase = self._evie.update_phase() if self._evie is not None else 0.
+    if evie_phase >= 0.5:
+      self._render_evie()
       return
 
     self._switch_stream_if_needed(ui_state.sm)
@@ -296,6 +303,22 @@ class AugmentedRoadView(CameraView):
     # Use self._content_rect for positioning within camera bounds
     if show_navigation:
       self._navigation.render(rl.Rectangle(self._content_rect.x + self._content_rect.width, self.rect.y, PANEL_WIDTH, self.rect.height))
+
+    self._bookmark_icon.render(self.rect)
+
+    if evie_phase > 0:
+      rl.draw_rectangle_rec(self.rect, rl.Color(0, 0, 0, round(255 * 2 * evie_phase)))
+
+  def _render_evie(self):
+    """Evie Mode: the eyes instead of the camera, path and HUD. Alerts stay on top, across the whole screen."""
+    alert, animating_out = self._alert_renderer.will_render()
+    self._content_rect = rl.Rectangle(self.rect.x, self.rect.y, self.rect.width, self.rect.height)
+    self._evie.set_alert(None if animating_out else alert)
+
+    rl.begin_scissor_mode(int(self.rect.x), int(self.rect.y), int(self.rect.width), int(self.rect.height))
+    self._evie.render(self.rect)
+    self._alert_renderer.render(self.rect)
+    rl.end_scissor_mode()
 
     self._bookmark_icon.render(self.rect)
 
