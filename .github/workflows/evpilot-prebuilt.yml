@@ -1,0 +1,255 @@
+# Builds an EVPilot prebuilt and publishes it, so prebuilt branches (stg, rel) no longer need a comma.
+#
+#   push to <name>-src      -> builds that commit -> commits the prebuilt on top of <name>
+#                              (stg-src -> stg, rel-src -> rel, stg-test-src -> stg-test, ...)
+#   Run workflow (by hand)  -> builds the branch it runs on, publishes to the "target" input
+#
+# To release dev to stg:   git push origin dev:stg-src   (or Actions > EVPilot prebuilt > Run workflow)
+#
+# How it builds (from sunnypilot's sunnypilot-build-prebuilt.yaml, which AdventurePilot also uses):
+#   - GitHub's free arm64 runner, inside a container made from the AGNOS system image the source
+#     commit pins (openpilot/common/hardware/comma/agnos.json): the comma's own userspace, so the
+#     binaries match the device. Built in /data/openpilot, the device's runtime path.
+#   - Only tools/release/release_files.py files are copied in (no .git, no workflows, no big models).
+#   - The GPU models (driving, driving warp, dm, dm warp) compile on tinygrad's mock QCOM device.
+#
+# How it publishes (same layout as the hand-built stg 0a05ee673):
+#   - A normal commit on top of the target branch, not a force-push, so commas update as usual.
+#     The target's own .github, .gitattributes and .lfsconfig are kept.
+#   - The commit lists the source commits since the last prebuilt (its "Source-Commit:" trailer),
+#     and the release workflow is then started for the target, because a push made with the
+#     workflow token does not start other workflows.
+name: EVPilot prebuilt
+
+on:
+  push:
+    branches: ['*-src']
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Prebuilt branch to publish to (e.g. stg-test, stg, rel)'
+        required: true
+        default: 'stg-test'
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  BUILD_DIR: /data/openpilot
+  SOURCE_REF: ${{ github.ref_name }}
+  TARGET: ${{ github.event.inputs.target || github.ref_name }}
+
+concurrency:
+  group: evpilot-prebuilt-${{ github.event.inputs.target || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    outputs:
+      target: ${{ steps.meta.outputs.target }}
+      source_sha: ${{ steps.meta.outputs.sha }}
+    steps:
+      - name: Target branch
+        id: meta
+        run: |
+          T="${TARGET%-src}"
+          case "$T" in
+            ''|dev|sync|torque|torque-dev|anchor|master) echo "::error::refusing to publish a prebuilt to '$T'"; exit 1 ;;
+          esac
+          echo "target=$T" >> "$GITHUB_OUTPUT"
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "Building $SOURCE_REF ($GITHUB_SHA) for $T"
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Pull LFS files (real model files, not pointers)
+        run: ./lfs.py pull --exclude=''
+
+      - name: Import the AGNOS system image this commit pins
+        run: |
+          df -h /
+          read -r URL HASH HASH_RAW < <(python3 -c "import json; p = next(p for p in json.load(open('openpilot/common/hardware/comma/agnos.json')) if p['name'] == 'system'); print(p['url'], p['hash'], p['hash_raw'])")
+          echo "AGNOS system image: $URL"
+          curl -fsSL --retry 3 "$URL" | xz -dc -T0 > "$RUNNER_TEMP/system.sparse.img"
+          echo "$HASH  $RUNNER_TEMP/system.sparse.img" | sha256sum -c
+          sudo apt-get -qq update && sudo apt-get -qq install -y --no-install-recommends android-sdk-libsparse-utils
+          simg2img "$RUNNER_TEMP/system.sparse.img" "$RUNNER_TEMP/system.img" && rm "$RUNNER_TEMP/system.sparse.img"
+          echo "$HASH_RAW  $RUNNER_TEMP/system.img" | sha256sum -c
+          sudo mkdir -p /mnt/agnos && sudo mount -o loop,ro "$RUNNER_TEMP/system.img" /mnt/agnos
+          sudo tar -C /mnt/agnos --exclude=./etc/resolv.conf -c . | docker import - agnos  # a symlink into /run: docker writes its own
+          sudo umount /mnt/agnos && rm "$RUNNER_TEMP/system.img"
+          df -h /
+
+      - name: Build in AGNOS
+        run: |
+          cat > "$RUNNER_TEMP/build.sh" <<'EOF'
+          set -e
+          source /etc/profile
+          set -x
+          export UV_PROJECT_ENVIRONMENT=${HOME}/venv
+          export UV_PYTHON_PREFERENCE=managed
+          export UV_PYTHON_INSTALL_DIR=${HOME}/uv/python
+          export VIRTUAL_ENV=$UV_PROJECT_ENVIRONMENT
+          mkdir -p "$HOME"
+          git config --global --add safe.directory '*'
+          cat /VERSION
+          clang --version | head -1
+          cd /src
+          uv sync
+          export PYTHONPATH="$BUILD_DIR:$BUILD_DIR/msgq_repo:$BUILD_DIR/opendbc_repo:$BUILD_DIR/rednose_repo:$BUILD_DIR/teleoprtc_repo:$BUILD_DIR/tinygrad_repo"
+          ./tools/release/release_files.py | xargs -0 cp -pR --parents -t "$BUILD_DIR" --
+          pip install -q tinymesa==25.2.7.2
+          # the runner has no comma GPU: compile the models on tinygrad's mock QCOM device. scons passes the
+          # model commands only PATH, TMPDIR and PYTHONPATH, so the mock goes into the command itself
+          sed -i "s/'DEV=QCOM /'DEV=MOCK+QCOM HCQ_RUNTIME_DEV=CPU:LLVM:arm64,cortex-a75,fp-armv8,sha2,lse,neon,crc,aes /" "$BUILD_DIR/openpilot/selfdrive/modeld/SConscript"
+          grep -q "'DEV=MOCK+QCOM " "$BUILD_DIR/openpilot/selfdrive/modeld/SConscript"
+          # msgq builds the ION vision buffers only when /dev/ion exists; the device has one, the runner does not
+          touch /dev/ion
+          SCONS_CACHE=/data/scons_cache
+          mkdir -p "$SCONS_CACHE"
+          cd $BUILD_DIR
+          rm -rf /tmp/* || true
+          mkdir -p "$BUILD_DIR/tmp"
+          export TMPDIR="$BUILD_DIR/tmp"
+          scons -j$(nproc) cache_dir="$SCONS_CACHE" --minimal
+          # put the real command back: the shipped SConscript is the device's
+          sed -i "s/'DEV=MOCK+QCOM HCQ_RUNTIME_DEV=CPU:LLVM:arm64,cortex-a75,fp-armv8,sha2,lse,neon,crc,aes /'DEV=QCOM /" "$BUILD_DIR/openpilot/selfdrive/modeld/SConscript"
+          touch ${BUILD_DIR}/prebuilt
+          EOF
+          sudo mkdir -p "$BUILD_DIR" && sudo chown -R "$(id -u):$(id -g)" /data
+          # AGNOS mounts these at boot (usr/comma/boot.sh); its uv and pip shims remount / read-only and resize /tmp
+          # /root: scons drops HOME, so tinygrad's compile cache lands in root's home
+          docker run --rm --privileged -e CI=true -e HOME=/data/media/0/github -e BUILD_DIR \
+            --tmpfs /tmp:rw,exec,nosuid,nodev,size=150m,nr_inodes=1m,mode=1777 --tmpfs /var:rw,exec,nosuid,nodev,size=128m,mode=755 \
+            --tmpfs /home:rw,exec,nosuid,nodev,size=100m,mode=755 --tmpfs /root:rw,exec,nosuid,nodev,size=1g,mode=700 \
+            -v "$GITHUB_WORKSPACE:/src" -v /data:/data -v "$RUNNER_TEMP/build.sh:/build.sh:ro" agnos bash /build.sh
+          sudo chown -R "$(id -u):$(id -g)" "$BUILD_DIR"
+          docker rmi agnos || true
+          df -h /
+
+      - name: Strip the release tree
+        run: |
+          cd $BUILD_DIR
+          find . -name '*.a' -delete
+          find . -name '*.o' -delete
+          find . -name '*.os' -delete
+          find . -name '*.pyc' -delete
+          find . -name '__pycache__' -type d -prune -exec rm -rf {} +
+          rm -rf .sconsign.dblite tmp
+          find openpilot/third_party/ -name '*x86*' -exec rm -r {} + || true
+          find openpilot/third_party/ -name '*Darwin*' -exec rm -r {} + || true
+          rm -rf tinygrad_repo/test
+          # Jetlink: the comma needs only the runtime package (as on the hand-built stg)
+          find jetlink_repo -mindepth 1 -maxdepth 1 ! -name jetlink ! -name LICENSE ! -name pyproject.toml ! -name README.md -exec rm -rf {} +
+          du -sm . | cut -f1 | xargs -I{} echo "release tree: {} MB"
+
+      - name: Check the prebuilt
+        run: |
+          set -e
+          cd $BUILD_DIR
+          fail=0
+          [ -e prebuilt ] || { echo "::error::missing the prebuilt marker"; fail=1; }
+          for f in openpilot/common/libparams_c.so openpilot/selfdrive/pandad/pandad openpilot/system/camerad/camerad \
+                   openpilot/system/loggerd/loggerd openpilot/system/loggerd/encoderd openpilot/system/loggerd/bootlog \
+                   openpilot/selfdrive/locationd/models/generated/libcar.so openpilot/selfdrive/locationd/models/generated/libpose.so \
+                   openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/c_generated_code/libacados_ocp_solver_long.so \
+                   openpilot/selfdrive/modeld/models/driving_tinygrad.pkl openpilot/selfdrive/modeld/models/dmonitoring_model_tinygrad.pkl \
+                   openpilot/selfdrive/modeld/models/driving_warp_1344x760_tinygrad.pkl openpilot/selfdrive/modeld/models/driving_warp_1928x1208_tinygrad.pkl \
+                   openpilot/selfdrive/modeld/models/dm_warp_1344x760_tinygrad.pkl openpilot/selfdrive/modeld/models/dm_warp_1928x1208_tinygrad.pkl \
+                   openpilot/cereal/gen/cpp/log.capnp.h; do
+            [ -s "$f" ] || { echo "::error::missing from the prebuilt: $f"; fail=1; }
+          done
+          file openpilot/common/libparams_c.so openpilot/selfdrive/pandad/pandad | grep -c 'ARM aarch64' | grep -qx 2 || { echo "::error::binaries are not aarch64"; fail=1; }
+          # no LFS pointers may ship as files
+          if find . -type f -size -200c -print0 | xargs -0 grep -l '^version https://git-lfs.github.com/spec/v1' | head -5 | grep .; then echo "::error::LFS pointers in the prebuilt"; fail=1; fi
+          # every param key is compiled into libparams_c.so (keys can sit at the end of longer strings)
+          python3 - <<'PY' || fail=1
+          import re, subprocess, sys
+          keys = re.findall(r'\{"([A-Za-z0-9_]+)",\s*\{', open('openpilot/common/params_keys.h').read())
+          s = subprocess.run(['strings', '-n', '3', 'openpilot/common/libparams_c.so'], capture_output=True, text=True).stdout.splitlines()
+          missing = [k for k in keys if not any(x.endswith(k) for x in s)]
+          print(f"{len(keys)} param keys, missing from libparams_c.so: {missing}")
+          sys.exit(1 if missing else 0)
+          PY
+          [ "$(find . -type f -size +95M | wc -l)" = 0 ] || { echo "::error::files over GitHub's 100 MB limit:"; find . -type f -size +95M; fail=1; }
+          exit $fail
+
+      - name: Pack
+        run: |
+          tar -I 'zstd -T0' -cf prebuilt.tar.zst -C $BUILD_DIR .
+          ls -la prebuilt.tar.zst
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prebuilt
+          path: prebuilt.tar.zst
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TARGET_BRANCH: ${{ needs.build.outputs.target }}
+      SOURCE_SHA: ${{ needs.build.outputs.source_sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: prebuilt
+
+      - name: Commit the prebuilt on top of the target branch
+        run: |
+          set -e
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          mkdir out && cd out && git init -q && git remote add origin "$URL"
+          export GIT_LFS_SKIP_SMUDGE=1
+          if git fetch -q --depth 1 origin "$TARGET_BRANCH"; then
+            git checkout -q -b "$TARGET_BRANCH" FETCH_HEAD
+            PREV_SRC="$(git log -1 --format=%B | sed -n 's/^Source-Commit: \([0-9a-f]\{40\}\)$/\1/p')"
+            mkdir -p ../keep && cp -a .github .gitattributes .lfsconfig ../keep/ 2>/dev/null || true
+            git rm -rq --cached . && find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          else
+            echo "$TARGET_BRANCH doesn't exist yet: creating it"
+            git checkout -q --orphan "$TARGET_BRANCH"
+            PREV_SRC=""
+          fi
+          tar -I zstd -xf ../prebuilt.tar.zst -C .
+          if [ -d ../keep ]; then cp -a ../keep/. .; fi
+          # the release workflow comes from the source, so it knows how to read prebuilt commits
+          mkdir -p .github/workflows
+          if gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/evpilot-release.yml?ref=$SOURCE_SHA" --jq .content > ../rel.b64 2>/dev/null; then
+            base64 -d ../rel.b64 > .github/workflows/evpilot-release.yml
+          fi
+          git add -A -f .
+
+          # what changed in the source since the last prebuilt
+          SUBJECTS=""
+          if [ -n "$PREV_SRC" ] && [ "$PREV_SRC" != "$SOURCE_SHA" ]; then
+            SUBJECTS="$(gh api "repos/$GITHUB_REPOSITORY/compare/$PREV_SRC...$SOURCE_SHA" --jq '.commits[] | select((.parents | length) < 2) | .commit.message | select(test("\\[skip changelog\\]"; "i") | not) | split("\n")[0]' 2>/dev/null | head -60 || true)"
+          fi
+          {
+            echo "$TARGET_BRANCH: prebuilt of ${GITHUB_REF_NAME} ${SOURCE_SHA:0:9}"
+            echo
+            if [ -n "$SUBJECTS" ]; then echo "$SUBJECTS" | sed 's/^/- /'; echo; fi
+            echo "Built by evpilot-prebuilt.yml run ${GITHUB_RUN_ID}"
+            echo "Source-Commit: $SOURCE_SHA"
+          } > ../msg.txt
+          cat ../msg.txt
+          if git diff --cached --quiet; then echo "Nothing changed."; exit 0; fi
+          git commit -q -F ../msg.txt
+          git -c core.hooksPath=/dev/null push origin "$TARGET_BRANCH"
+          echo "pushed=1" >> "$GITHUB_ENV"
+
+      - name: Start the release workflow for the target
+        if: env.pushed == '1' && contains(fromJSON('["rel","stg"]'), env.TARGET_BRANCH)
+        run: gh workflow run evpilot-release.yml --repo "$GITHUB_REPOSITORY" --ref "$TARGET_BRANCH"

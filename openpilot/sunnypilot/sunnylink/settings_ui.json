@@ -730,7 +730,7 @@
               "key": "FollowBufferReduced",
               "widget": "toggle",
               "title": "Closer Following Gap",
-              "description": "openpilot keeps 20 ft on top of the follow time at every speed. With this on, it stops 10 ft behind the car ahead and the extra gap fades out by 45 mph, so highway following is the plain follow time.",
+              "description": "openpilot keeps 20 ft on top of the follow time at every speed. With this on, it keeps 10 ft instead, so it stops closer to the car ahead. The full 20 ft comes back while the car ahead brakes hard above 25 mph.",
               "enablement": [
                 {
                   "type": "capability",
@@ -1593,6 +1593,73 @@
               "widget": "toggle",
               "title": "Set Speed: Always Show (comma four)",
               "description": "Keep a small set speed in the top corner while engaged, instead of hiding it a few seconds after a change.",
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "device_type",
+                  "equals": "mici"
+                }
+              ]
+            },
+            {
+              "key": "EvieMode",
+              "widget": "multiple_button",
+              "title": "Evie Mode (comma four)",
+              "description": "Friendly eyes instead of the road view. They follow the drive, and alerts still take over the screen.",
+              "options": [
+                {
+                  "value": 0,
+                  "label": "Off"
+                },
+                {
+                  "value": 1,
+                  "label": "With RiView"
+                },
+                {
+                  "value": 2,
+                  "label": "Always"
+                }
+              ],
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "device_type",
+                  "equals": "mici"
+                }
+              ]
+            },
+            {
+              "key": "EvieStyle",
+              "widget": "multiple_button",
+              "title": "Evie Style (comma four)",
+              "description": "Round: white eyes with pupils. Bright: solid glowing eyes. Dots: eyes made of dots.",
+              "options": [
+                {
+                  "value": 0,
+                  "label": "Round"
+                },
+                {
+                  "value": 1,
+                  "label": "Bright"
+                },
+                {
+                  "value": 2,
+                  "label": "Dots"
+                }
+              ],
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "device_type",
+                  "equals": "mici"
+                }
+              ]
+            },
+            {
+              "key": "EvieSpeedPills",
+              "widget": "toggle",
+              "title": "Evie Speed Pills (comma four)",
+              "description": "Show the max speed and speed limit next to the eyes.",
               "visibility": [
                 {
                   "type": "capability",

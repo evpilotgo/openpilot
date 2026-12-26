@@ -3,7 +3,9 @@
 # Put this file at .github/workflows/evpilot-release.yml on the rel, stg, dev and torque branches
 # (a push runs the workflow file that is on the pushed branch).
 #
-# - Notes: the subjects of the commits since that branch's last release.
+# - Notes: the subjects of the commits since that branch's last release. A prebuilt commit
+#   (evpilot-prebuilt.yml, it ends with a "Source-Commit:" line) counts as the "- " lines it lists:
+#   the source commits it brings.
 #   A commit whose message contains [skip changelog] is left out; a push of only such commits
 #   makes no release.
 # - Title: the commit's subject when there is one commit, else "N changes". Rename it on
@@ -54,19 +56,25 @@ jobs:
           PREV="$(echo "$RELEASES" | jq -r --arg b "$BRANCH" '
             [.[] | select(.draft | not) | (.body // "") | capture("evpilot-release branch=" + $b + " sha=(?<s>[0-9a-f]{40})") | .s][0] // ""')"
 
+          # A commit's lines for the notes: its subject, or for a prebuilt commit the "- " lines it lists.
+          NOTES_JQ='def notes: select(test("\\[skip changelog\\]"; "i") | not)
+            | if test("\nSource-Commit: [0-9a-f]{40}") then
+                (split("\n")[0] as $subject | [split("\n")[] | select(startswith("- ")) | .[2:]]
+                 | if length > 0 then .[] else $subject end)
+              else split("\n")[0] end;'
+
           : > subjects.txt
           COMPARED=0
           if [ -n "$PREV" ] && [ "$PREV" != "$SHA" ]; then
             if gh api "repos/$REPO/compare/$PREV...$SHA" > compare.json 2>/dev/null; then
               COMPARED=1
-              jq -r '.commits[] | select((.parents | length) < 2) | .commit.message
-                     | select(test("\\[skip changelog\\]"; "i") | not) | split("\n")[0]' compare.json > subjects.txt
+              jq -r "$NOTES_JQ"' .commits[] | select((.parents | length) < 2) | .commit.message | notes' compare.json > subjects.txt
             fi
           fi
           if [ -z "$PREV" ]; then
             # First release for this branch: the last ten commits.
-            gh api "repos/$REPO/commits?sha=$SHA&per_page=10" --jq '.[] | select((.parents | length) < 2) | .commit.message | select(test("\\[skip changelog\\]"; "i") | not) | split("\n")[0]' \
-              | tac > subjects.txt || true
+            gh api "repos/$REPO/commits?sha=$SHA&per_page=10" > recent.json || echo '[]' > recent.json
+            jq -r "$NOTES_JQ"' .[] | select((.parents | length) < 2) | .commit.message | notes' recent.json | tac > subjects.txt || true
           fi
           if [ ! -s subjects.txt ]; then
             if [ "$PREV" = "$SHA" ]; then echo "No new commits."; exit 0; fi
