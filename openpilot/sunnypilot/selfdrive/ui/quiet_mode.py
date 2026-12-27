@@ -16,7 +16,7 @@ ALERTS_ALWAYS_PLAY = {
   AudibleAlert.warningImmediateUser,
   AudibleAlert.promptDistracted,
   AudibleAlert.promptRepeat,
-  AudibleAlertSP.promptSpeedLimitRaise,  # EVPilot: Speed Limit Follow raising the set speed is never silent
+  AudibleAlertSP.promptSpeedLimitRaise,  # EVPilot: Speed Limit Follow asking for a click is never silent
 }
 
 
