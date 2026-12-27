@@ -49,6 +49,8 @@ MAX_POLYLINE_POINTS = 400   # the trip's outline is thinned to this many points 
 MAX_DRIVES = 10
 MIN_DRIVE_KM = 3.2          # shorter drives are too rough (pack energy comes 1-4 times a minute): not kept
 MIN_DRIVE_KWH = 0.1
+MIN_KM_PER_KWH = 0.8         # 0.5 mi/kWh: towing uphill in the cold
+MAX_KM_PER_KWH = 9.7         # 6 mi/kWh: more than a Rivian manages, even downhill
 DRIVE_SAVE_S = 60.0
 
 _DRIVE_MODES = {2: "allPurpose", 3: "snow", 4: "allTerrain", 5: "drift", 6: "launch", 7: "fault", 8: "sport", 9: "conserve",
@@ -95,11 +97,18 @@ def decode_battery(raw: bytes) -> dict[str, Any]:
   out: dict[str, Any] = {}
   for num, wt, val in _fields(raw):
     if num == 1 and wt == 2:
+      soc = cap = None
       for n, w, v in _fields(val):
         if n == 1:
-          out["soc"] = _finite(_num(w, v), 1)
+          soc = _num(w, v)
         elif n == 2:
-          out["packKwh"] = _finite(_num(w, v), 1)
+          cap = _num(w, v)
+      out["soc"] = _finite(soc, 1)
+      # pack_energy is the pack's usable size, not what's left in it: 119.8 kWh at 69 % on Gerry's truck (2026-12-26),
+      # and it hardly moves while driving. What's left is the charge times that
+      out["capacityKwh"] = _finite(cap, 1)
+      if soc is not None and cap is not None and math.isfinite(soc) and math.isfinite(cap):
+        out["packKwh"] = _finite(soc / 100.0 * cap, 2)
     elif num == 2 and wt == 2:
       for n, w, v in _fields(val):
         key = {1: "cellAvgC", 2: "cellMaxC", 3: "cellMinC"}.get(n)
@@ -487,8 +496,8 @@ class DriveLog:
   next start.
 
   Distance: the comma's own speed, integrated; Rivian's odometer (whole km) when that comes out well short.
-  Energy: Rivian's pack energy (kWh); when a truck doesn't send that, or it doesn't move with the charge, the charge (%)
-  times the pack's size, worked out from Rivian's range and efficiency."""
+  Energy: the charge used (%) times the pack's usable size (Rivian's pack_energy); without that, the size from Rivian's
+  range and efficiency, and failing both the drop in the energy left."""
 
   def __init__(self, path: str = DRIVES_FILE) -> None:
     self.path = path
@@ -506,13 +515,23 @@ class DriveLog:
     try:
       with open(path) as f:
         data = json.load(f)
-      self.done = [d for d in data.get("done", []) if isinstance(d, dict)][-MAX_DRIVES:]
+      self.done = [d for d in data.get("done", []) if isinstance(d, dict) and self._believable(d)][-MAX_DRIVES:]
       self._finish(data.get("current"))
     except (OSError, ValueError, AttributeError):
       pass
 
+  @staticmethod
+  def _believable(drive: Any) -> bool:
+    """long enough to mean something, and an efficiency a Rivian can do (drives measured from the pack's size before
+    2026-12-26 came out at 20 to 200 mi/kWh)"""
+    try:
+      km, kwh = float(drive["km"]), float(drive["kwh"])
+    except (KeyError, TypeError, ValueError):
+      return False
+    return km >= MIN_DRIVE_KM and kwh >= MIN_DRIVE_KWH and MIN_KM_PER_KWH <= km / kwh <= MAX_KM_PER_KWH
+
   def _finish(self, drive: Any) -> None:
-    if isinstance(drive, dict) and drive.get("km", 0) >= MIN_DRIVE_KM and drive.get("kwh", 0) >= MIN_DRIVE_KWH:
+    if isinstance(drive, dict) and self._believable(drive):
       self.done = (self.done + [{"km": round(drive["km"], 2), "kwh": round(drive["kwh"], 2)}])[-MAX_DRIVES:]
 
   def add_distance(self, metres: float) -> None:
@@ -533,15 +552,18 @@ class DriveLog:
       self.start_kwh = kwh + self.used_kwh if self.start_kwh is not None else kwh
     self.used_kwh = max(self.start_kwh - kwh, 0.0)
 
-  def on_soc(self, soc: float | None, range_km: Any = None, wh_per_km: Any = None) -> None:
+  def on_soc(self, soc: float | None, capacity_kwh: Any = None, range_km: Any = None, wh_per_km: Any = None) -> None:
     if soc is None or not math.isfinite(soc) or not 0 < soc <= 100:
       return
-    if self.pack_size_kwh is None and isinstance(range_km, (int, float)) and isinstance(wh_per_km, (int, float)) and \
-       range_km > 0 and wh_per_km > 0:
+    if isinstance(capacity_kwh, (int, float)) and 50.0 <= capacity_kwh <= 200.0:   # a Rivian's pack: about 90 to 150 kWh
+      self.pack_size_kwh = float(capacity_kwh)
+    elif self.pack_size_kwh is None and isinstance(range_km, (int, float)) and isinstance(wh_per_km, (int, float)) and \
+         range_km > 0 and wh_per_km > 0:
+      # no pack size from Rivian: what Rivian's range takes to be left, over the charge
       size = range_km * wh_per_km / 1000.0 / (soc / 100.0)
-      if 50.0 <= size <= 200.0:   # a Rivian's pack is about 90 to 150 kWh
+      if 50.0 <= size <= 200.0:
         self.pack_size_kwh = size
-    if self.start_soc is None or soc > self.start_soc:
+    if self.start_soc is None or soc > self.start_soc:  # first reading, or the charge rose (regen, a charge)
       self.start_soc = soc + self.used_soc if self.start_soc is not None else soc
     self.used_soc = max(self.start_soc - soc, 0.0)
 
@@ -552,18 +574,11 @@ class DriveLog:
     return float(odo) if odo >= 2 and self.km < 0.5 * odo else self.km
 
   @property
-  def _pack_moves(self) -> bool:
-    """Rivian's pack energy is the measure: it comes, and it goes down as the charge does (a figure that stays put while
-    the charge drops a whole percent isn't the energy left)"""
-    return self.pack_seen and (self.used_kwh > 0 or self.used_soc < 1.0 or self.pack_size_kwh is None)
-
-  @property
   def drive_kwh(self) -> float:
-    if self._pack_moves:
-      return self.used_kwh
+    """the charge used times the pack's size; the drop in the energy left when there's no size"""
     if self.pack_size_kwh is not None:
       return self.used_soc / 100.0 * self.pack_size_kwh
-    return 0.0
+    return self.used_kwh if self.pack_seen else 0.0
 
   def save(self, now: float, force: bool = False) -> None:
     if not force and self.saved_at is not None and now - self.saved_at < DRIVE_SAVE_S:
@@ -579,8 +594,8 @@ class DriveLog:
 
   def sources(self) -> dict[str, bool]:
     """which measures this drive is using, for the log (no values)"""
-    return {"speed": self.km > 0, "odometer": self.drive_km != self.km, "pack": self._pack_moves,
-            "soc": not self._pack_moves and self.pack_size_kwh is not None}
+    return {"speed": self.km > 0, "odometer": self.drive_km != self.km, "pack": self.pack_size_kwh is None and self.pack_seen,
+            "soc": self.pack_size_kwh is not None}
 
   def to_app(self) -> dict[str, Any]:
     return {"driveKm": round(self.drive_km, 2), "driveKwh": round(self.drive_kwh, 2), "drives": self.done}
@@ -603,7 +618,7 @@ class VehicleState:
       if "packKwh" in fields:
         self.drives.on_pack_energy(fields["packKwh"])
       if "soc" in fields:
-        self.drives.on_soc(fields["soc"], self.fields.get("rangeKm"), self.fields.get("whPerKm"))
+        self.drives.on_soc(fields["soc"], self.fields.get("capacityKwh"), self.fields.get("rangeKm"), self.fields.get("whPerKm"))
       if "odometerKm" in fields:
         self.drives.on_odometer(fields["odometerKm"])
     self.last_frame_at = wall
