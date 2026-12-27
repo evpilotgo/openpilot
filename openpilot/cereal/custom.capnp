@@ -112,7 +112,7 @@ struct SelfdriveStateSP @0x81c2f05a394cf4af {
 
     promptSingleLow @31;
     promptSingleHigh @32;
-    promptSpeedLimitRaise @33;  # EVPilot: Speed Limit Follow raising the set speed; plays in Quiet Mode
+    promptSpeedLimitRaise @33;  # EVPilot: Speed Limit Follow asking for a click; plays in Quiet Mode
   }
 }
 
@@ -379,7 +379,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     belowMadsMinEngageSpeed @26;
     jetlinkLost @27;
     accTurnedOffByCar @28;  # Rivian: the stock ACM left ACC on its own while openpilot was engaged
-    speedLimitFollowPending @29;  # Rivian: set speed moves to the new speed limit in 5 s unless the driver changes it
+    speedLimitFollowPending @29;  # Rivian: a new speed limit is offered as the set speed
   }
 }
 
