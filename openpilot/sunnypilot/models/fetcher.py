@@ -77,6 +77,10 @@ class ModelParser:
     return [bundle for bundle in found_bundles if is_bundle_version_compatible(bundle.to_dict())]
 
 
+# EVPilot: models we publish, ready to download from the picker. One JSON per source, same schema as the catalog. They ship
+# with the branch, so a new model or file needs a commit, and the manager checks each download against the sha256 here.
+EVPILOT_MODELS_DIR = Path(__file__).parent
+
 # EVPilot: models compiled on this device (e.g. a fine-tune's ONNX) are listed next to the catalog's.
 # One JSON per source, same schema as the catalog ({"bundles": [...]}); write it with add_local_model.py.
 LOCAL_MODELS_DIR = Path(os.environ.get("LOCAL_MODELS_DIR", "/data/opft"))
@@ -86,22 +90,32 @@ def local_models_path(suffix: str) -> Path:
   return LOCAL_MODELS_DIR / f"local_models{suffix}.json"
 
 
-def load_local_bundles(suffix: str) -> list[custom.ModelManagerSP.ModelBundle]:
-  path = local_models_path(suffix)
+def _load_bundles(path: Path) -> list[custom.ModelManagerSP.ModelBundle]:
   if not path.is_file():
     return []
   try:
     return ModelParser.parse_models(json.loads(path.read_text()))
   except Exception as e:
-    cloudlog.warning(f"Failed to parse local models {path}: {e}")
+    cloudlog.warning(f"Failed to parse models {path}: {e}")
     return []
 
 
+def load_local_bundles(suffix: str) -> list[custom.ModelManagerSP.ModelBundle]:
+  return _load_bundles(local_models_path(suffix))
+
+
+def load_evpilot_bundles(suffix: str) -> list[custom.ModelManagerSP.ModelBundle]:
+  return _load_bundles(EVPILOT_MODELS_DIR / f"evpilot_models{suffix}.json")
+
+
 def with_local_bundles(bundles: list[custom.ModelManagerSP.ModelBundle], suffix: str) -> list[custom.ModelManagerSP.ModelBundle]:
-  """the catalog's bundles, then the local ones whose ref and name the catalog doesn't already use"""
-  refs = {b.ref for b in bundles if b.ref}
-  names = {b.internalName for b in bundles}
-  return list(bundles) + [b for b in load_local_bundles(suffix) if b.ref not in refs and b.internalName not in names]
+  """the catalog's bundles, then EVPilot's, then the local ones, each only if its ref and name aren't used yet"""
+  out = list(bundles)
+  for extra in (load_evpilot_bundles(suffix), load_local_bundles(suffix)):
+    refs = {b.ref for b in out if b.ref}
+    names = {b.internalName for b in out}
+    out += [b for b in extra if b.ref not in refs and b.internalName not in names]
+  return out
 
 
 class ModelCache:

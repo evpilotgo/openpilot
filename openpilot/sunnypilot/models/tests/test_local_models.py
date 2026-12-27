@@ -1,4 +1,6 @@
 import json
+import re
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +16,8 @@ def bundle(short, ref, file_name="x.pkl", selector="21"):
 @pytest.fixture
 def local_dir(tmp_path, monkeypatch):
   monkeypatch.setattr(fetcher, "LOCAL_MODELS_DIR", tmp_path)
+  (tmp_path / "evpilot").mkdir()
+  monkeypatch.setattr(fetcher, "EVPILOT_MODELS_DIR", tmp_path / "evpilot")
   return tmp_path
 
 
@@ -43,3 +47,25 @@ def test_broken_or_incompatible_local_file_is_ignored(local_dir):
   assert with_local_bundles([], "_Chestnut") == []
   (local_dir / "local_models_Chestnut.json").write_text(json.dumps({"bundles": [bundle("OLD", "l", selector="20")]}))
   assert with_local_bundles([], "_Chestnut") == []
+
+
+def test_evpilot_models_between_catalog_and_local(local_dir):
+  (local_dir / "evpilot/evpilot_models_Chestnut.json").write_text(json.dumps({"bundles": [bundle("LRVF", "local-1"), bundle("FTM", "x")]}))
+  (local_dir / "local_models_Chestnut.json").write_text(json.dumps({"bundles": [bundle("RVF", "local-1"), bundle("RUN17", "local-2")]}))
+  catalog = ModelParser.parse_models({"bundles": [bundle("FTM", "r1")]})
+  # the same model compiled here (same ref) is listed once
+  assert [b.internalName for b in with_local_bundles(catalog, "_Chestnut")] == ["FTM", "LRVF", "RUN17"]
+  assert [b.internalName for b in with_local_bundles(catalog, "")] == ["FTM"]
+
+
+def test_published_evpilot_list_is_valid():
+  path = Path(fetcher.__file__).parent / "evpilot_models_Chestnut.json"
+  bundles = json.loads(path.read_text())["bundles"]
+  assert len(ModelParser.parse_models({"bundles": bundles})) == len(bundles)  # none dropped by the selector version
+  for key in ("ref", "short_name"):
+    assert len({b[key] for b in bundles}) == len(bundles)
+  for b in bundles:
+    assert b["is_big"] and b["overrides"]["folder"] == "EVPilot Models"
+    for m in b["models"]:
+      uri = m["artifact"]["download_uri"]
+      assert uri["url"].startswith("https://") and re.fullmatch(r"[0-9a-f]{64}", uri["sha256"])
