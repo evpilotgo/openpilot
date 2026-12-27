@@ -116,6 +116,8 @@ class StatusFile:
         pass
 
 
+DRIVE_LOG_S = 60.0   # how often the drive's figures go to the log
+
 class Bridge:
   def __init__(self, session: dict[str, Any], params: Any, log: Callable[..., None],
                status: StatusFile, ws_url: str = GRAPHQL_WEBSOCKET,
@@ -150,6 +152,7 @@ class Bridge:
     self.speed = speed
     self.extra_on = True   # the second subscription; off for the drive after two short connections
     self._speed_at: float | None = None
+    self._drive_logged_at: float | None = None
 
   # -- trip handling -----------------------------------------------------------
 
@@ -180,6 +183,11 @@ class Bridge:
         v.drives.add_distance(mps * min(now - self._speed_at, 2.0))
       self._speed_at = now
       v.drives.save(now, force=force)
+      if self._drive_logged_at is None or now - self._drive_logged_at >= DRIVE_LOG_S:
+        # once a minute: this drive's distance and energy, and what they're measured from (never a place)
+        self._drive_logged_at = now
+        d = v.drives
+        self.log("rivian_bridge.drive", km=round(d.drive_km, 2), kwh=round(d.drive_kwh, 2), kept=len(d.done), **d.sources())
     v.write(now, force=force)
 
   def handle_text(self, ws: Any, text: str) -> str | None:
@@ -470,7 +478,7 @@ def main() -> None:
       time.sleep(60)
   # RiView's vehicle data, and each drive's distance from the comma's own speed
   from openpilot.cereal import messaging
-  sm = messaging.SubMaster(["carState"])
+  sm = messaging.SubMaster(["carState"])  # SubMaster's sockets are conflated: the newest carState
 
   def speed() -> float | None:
     sm.update(0)

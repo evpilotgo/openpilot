@@ -222,3 +222,62 @@ def test_the_live_file_has_no_location_unless_a_trip_is_running(tmp_path):
   text = open(path).read()
   assert "lat" not in text and "lon" not in text
   json.loads(text)
+
+
+def test_without_the_comma_speed_the_odometer_gives_the_distance(tmp_path):
+  log = rv.DriveLog(str(tmp_path / "d.json"))
+  log.on_odometer(29600)
+  log.on_pack_energy(100.0)
+  log.on_odometer(29612)
+  log.on_pack_energy(97.0)
+  assert log.to_app()["driveKm"] == 12.0 and log.to_app()["driveKwh"] == 3.0
+  assert log.sources() == {"speed": False, "odometer": True, "pack": True, "soc": False}
+  # the comma's speed, when it comes through, is the finer measure
+  log.add_distance(11800)
+  assert log.to_app()["driveKm"] == 11.8
+
+
+def test_without_the_pack_energy_the_charge_gives_the_energy(tmp_path):
+  log = rv.DriveLog(str(tmp_path / "d.json"))
+  # 400 km of range at 300 Wh/km with 80 % left: a 150 kWh pack
+  log.on_soc(80.0, 400, 300)
+  log.add_distance(20000)
+  log.on_soc(78.0, 390, 300)
+  assert log.pack_size_kwh == pytest.approx(150.0)
+  assert log.to_app()["driveKwh"] == 3.0
+  assert log.sources()["soc"] and not log.sources()["pack"]
+
+
+def test_a_pack_energy_that_never_moves_is_not_the_measure(tmp_path):
+  log = rv.DriveLog(str(tmp_path / "d.json"))
+  state = rv.VehicleState(log)
+  state.on_vehicle({"rangeKm": 400, "whPerKm": 300}, NOW)
+  state.on_vehicle({"soc": 80.0, "packKwh": 131.0}, NOW)
+  state.on_vehicle({"soc": 79.5, "packKwh": 131.0}, NOW)
+  assert log.drive_kwh == 0.0   # half a percent: too soon to tell
+  state.on_vehicle({"soc": 78.0, "packKwh": 131.0}, NOW)
+  assert log.drive_kwh == pytest.approx(3.0)
+  # a pack energy that goes down with the charge is used as it is
+  log2 = rv.DriveLog(str(tmp_path / "d2.json"))
+  state2 = rv.VehicleState(log2)
+  state2.on_vehicle({"rangeKm": 400, "whPerKm": 300}, NOW)
+  state2.on_vehicle({"soc": 80.0, "packKwh": 100.0}, NOW)
+  state2.on_vehicle({"soc": 78.0, "packKwh": 97.5}, NOW)
+  assert log2.drive_kwh == pytest.approx(2.5)
+
+
+def test_the_bridge_logs_the_drive_once_a_minute(tmp_path):
+  from openpilot.selfdrive.navigation import rivian_bridge as rb
+  logs = []
+  mono = [0.0]
+  vehicle = rv.VehicleState(rv.DriveLog(str(tmp_path / "d.json")))
+  vehicle.write = lambda now, path=None, force=False: True
+  b = rb.Bridge({"user_session_token": "t", "vehicle_id": "V"}, None, lambda e, **kw: logs.append((e, kw)),
+                rb.StatusFile(str(tmp_path / "s.json")), clock=lambda: mono[0], vehicle=vehicle, speed=lambda: 10.0)
+  for t in range(125):
+    mono[0] = float(t)
+    b.tick_vehicle()
+  drive = [kw for e, kw in logs if e == "rivian_bridge.drive"]
+  assert len(drive) == 3
+  assert drive[-1]["km"] == 1.2 and drive[-1]["speed"] and not drive[-1]["odometer"]
+  assert set(drive[-1]) == {"km", "kwh", "kept", "speed", "odometer", "pack", "soc"}

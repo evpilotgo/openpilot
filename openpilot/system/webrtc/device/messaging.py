@@ -23,12 +23,27 @@ POWER_SPLIT_ZERO = 30150
 POWER_SPLIT_GAP_S = 0.1
 
 
+# the outside air temperature (BCM_Status 0x315, BCM_AmbientAirTemperature: byte 1, signed, 1 °C) on the car bus, 10 a
+# second. Rivian's cloud leaves exterior_temperature out (it's optional there), so RiView's OUTSIDE comes from here
+AMBIENT_ADDR = 0x315
+AMBIENT_FRESH_S = 30.0
+
+
 def power_split(can_msgs: Any) -> dict[str, int] | None:
   """{front, rear} relative to zero torque from a can message's frames, or None when 0x1E0 isn't in them"""
   for c in can_msgs:
     if c.address == POWER_SPLIT_ADDR and c.src == 0 and len(c.dat) >= 8:
       d = c.dat
       return {"front": ((d[6] << 8) | d[7]) - POWER_SPLIT_ZERO, "rear": ((d[4] << 8) | d[5]) - POWER_SPLIT_ZERO}
+  return None
+
+
+def outside_temp(can_msgs: Any) -> int | None:
+  """the outside air temperature in °C from a can message's frames, or None when 0x315 isn't in them"""
+  for c in can_msgs:
+    if c.address == AMBIENT_ADDR and c.src == 0 and len(c.dat) >= 2:
+      t = c.dat[1] - 256 if c.dat[1] > 127 else c.dat[1]
+      return t if -60 <= t <= 100 else None
   return None
 
 
@@ -49,6 +64,7 @@ class CerealOutgoingMessageProxy:
     self._car: dict[str, Any] | None = None
     self._live_mtime: float | None = None
     self._can = messaging.sub_sock("can", conflate=True) if opview else None  # only the newest, for the power split
+    self._outside: tuple[int, float] | None = None  # the outside temperature from CAN, and when (monotonic)
 
   def add_channel(self, channel):
     self.channels.append(channel)
@@ -131,6 +147,9 @@ class CerealOutgoingMessageProxy:
       split = power_split(msg.can) if msg is not None else None
       if split is not None:
         self._send("powerSplit", split, msg.logMonoTime)
+      t = outside_temp(msg.can) if msg is not None else None
+      if t is not None:
+        self._outside = (t, now)
 
   def _send_rivian_state(self):
     """rivian_bridge's vehicle data (rivian_vehicle.py) when it has changed, with its age by the comma's clock"""
@@ -144,6 +163,8 @@ class CerealOutgoingMessageProxy:
     if data is None:
       return
     self._live_mtime = mtime
+    if self._outside is not None and time.monotonic() - self._outside[1] < AMBIENT_FRESH_S:
+      data["outsideC"] = self._outside[0]
     at = data.get("at")
     # the bridge stamps its frames with the epoch time, so the age is taken on that clock
     data["ageS"] = round(max(time.time() - at, 0.0), 1) if isinstance(at, (int, float)) else None  # noqa: TID251
