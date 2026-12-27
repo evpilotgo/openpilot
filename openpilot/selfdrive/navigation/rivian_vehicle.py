@@ -482,15 +482,25 @@ class TripView:
 # ----------------------------------------------------------------------------- each drive's efficiency
 
 class DriveLog:
-  """mi/kWh per drive, from the energy that left the pack and the distance the comma measured. One drive is one run of
-  the bridge (onroad). The last MAX_DRIVES are kept in DRIVES_FILE; the drive in progress is saved every minute and
-  finished at the next start."""
+  """mi/kWh per drive, from the energy that left the pack and the distance driven. One drive is one run of the bridge
+  (onroad). The last MAX_DRIVES are kept in DRIVES_FILE; the drive in progress is saved every minute and finished at the
+  next start.
+
+  Distance: the comma's own speed, integrated; Rivian's odometer (whole km) when that comes out well short.
+  Energy: Rivian's pack energy (kWh); when a truck doesn't send that, or it doesn't move with the charge, the charge (%)
+  times the pack's size, worked out from Rivian's range and efficiency."""
 
   def __init__(self, path: str = DRIVES_FILE) -> None:
     self.path = path
-    self.km = 0.0
+    self.km = 0.0                       # from the comma's speed
+    self.odo_start: int | None = None   # Rivian's odometer, km
+    self.odo_now: int | None = None
     self.start_kwh: float | None = None
-    self.used_kwh = 0.0
+    self.used_kwh = 0.0                 # from the pack energy
+    self.pack_seen = False
+    self.start_soc: float | None = None
+    self.used_soc = 0.0                 # percent
+    self.pack_size_kwh: float | None = None
     self.saved_at: float | None = None
     self.done: list[dict[str, float]] = []
     try:
@@ -509,12 +519,51 @@ class DriveLog:
     if metres > 0 and math.isfinite(metres):
       self.km += metres / 1000.0
 
+  def on_odometer(self, km: Any) -> None:
+    if isinstance(km, int) and km > 0:
+      if self.odo_start is None or km < self.odo_start:
+        self.odo_start = km
+      self.odo_now = km
+
   def on_pack_energy(self, kwh: float | None) -> None:
-    if kwh is None or not math.isfinite(kwh):
+    if kwh is None or not math.isfinite(kwh) or kwh <= 0:
       return
+    self.pack_seen = True
     if self.start_kwh is None or kwh > self.start_kwh:  # first reading, or the pack gained (regen, a charge): start from here
       self.start_kwh = kwh + self.used_kwh if self.start_kwh is not None else kwh
     self.used_kwh = max(self.start_kwh - kwh, 0.0)
+
+  def on_soc(self, soc: float | None, range_km: Any = None, wh_per_km: Any = None) -> None:
+    if soc is None or not math.isfinite(soc) or not 0 < soc <= 100:
+      return
+    if self.pack_size_kwh is None and isinstance(range_km, (int, float)) and isinstance(wh_per_km, (int, float)) and \
+       range_km > 0 and wh_per_km > 0:
+      size = range_km * wh_per_km / 1000.0 / (soc / 100.0)
+      if 50.0 <= size <= 200.0:   # a Rivian's pack is about 90 to 150 kWh
+        self.pack_size_kwh = size
+    if self.start_soc is None or soc > self.start_soc:
+      self.start_soc = soc + self.used_soc if self.start_soc is not None else soc
+    self.used_soc = max(self.start_soc - soc, 0.0)
+
+  @property
+  def drive_km(self) -> float:
+    odo = self.odo_now - self.odo_start if self.odo_now is not None and self.odo_start is not None else 0
+    # the comma's speed is the finer measure; the odometer covers it when the speed didn't come through
+    return float(odo) if odo >= 2 and self.km < 0.5 * odo else self.km
+
+  @property
+  def _pack_moves(self) -> bool:
+    """Rivian's pack energy is the measure: it comes, and it goes down as the charge does (a figure that stays put while
+    the charge drops a whole percent isn't the energy left)"""
+    return self.pack_seen and (self.used_kwh > 0 or self.used_soc < 1.0 or self.pack_size_kwh is None)
+
+  @property
+  def drive_kwh(self) -> float:
+    if self._pack_moves:
+      return self.used_kwh
+    if self.pack_size_kwh is not None:
+      return self.used_soc / 100.0 * self.pack_size_kwh
+    return 0.0
 
   def save(self, now: float, force: bool = False) -> None:
     if not force and self.saved_at is not None and now - self.saved_at < DRIVE_SAVE_S:
@@ -523,13 +572,18 @@ class DriveLog:
     try:
       tmp = self.path + ".tmp"
       with open(tmp, "w") as f:
-        json.dump({"done": self.done, "current": {"km": round(self.km, 3), "kwh": round(self.used_kwh, 3)}}, f)
+        json.dump({"done": self.done, "current": {"km": round(self.drive_km, 3), "kwh": round(self.drive_kwh, 3)}}, f)
       os.replace(tmp, self.path)
     except OSError:
       pass
 
+  def sources(self) -> dict[str, bool]:
+    """which measures this drive is using, for the log (no values)"""
+    return {"speed": self.km > 0, "odometer": self.drive_km != self.km, "pack": self._pack_moves,
+            "soc": not self._pack_moves and self.pack_size_kwh is not None}
+
   def to_app(self) -> dict[str, Any]:
-    return {"driveKm": round(self.km, 2), "driveKwh": round(self.used_kwh, 2), "drives": self.done}
+    return {"driveKm": round(self.drive_km, 2), "driveKwh": round(self.drive_kwh, 2), "drives": self.done}
 
 
 # ----------------------------------------------------------------------------- the state RiView gets
@@ -545,8 +599,13 @@ class VehicleState:
 
   def on_vehicle(self, fields: dict[str, Any], wall: float) -> None:
     self.fields.update(fields)
-    if self.drives is not None and "packKwh" in fields:
-      self.drives.on_pack_energy(fields["packKwh"])
+    if self.drives is not None:
+      if "packKwh" in fields:
+        self.drives.on_pack_energy(fields["packKwh"])
+      if "soc" in fields:
+        self.drives.on_soc(fields["soc"], self.fields.get("rangeKm"), self.fields.get("whPerKm"))
+      if "odometerKm" in fields:
+        self.drives.on_odometer(fields["odometerKm"])
     self.last_frame_at = wall
     self._dirty = True
 
