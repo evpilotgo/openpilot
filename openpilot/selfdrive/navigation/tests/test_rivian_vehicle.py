@@ -63,7 +63,8 @@ def frame(rvm: str, raw: bytes) -> dict:
 
 def test_battery_and_range():
   raw = f_bytes(1, f_double(1, 78.4) + f_double(2, 101.6)) + f_bytes(2, f_float(1, -6) + f_float(2, -4.2) + f_float(3, -7.7)) + f_int(4, 2)
-  assert rv.decode_battery(raw) == {"soc": 78.4, "packKwh": 101.6, "cellAvgC": -6.0, "cellMaxC": -4.2, "cellMinC": -7.7, "coldPower": True}
+  assert rv.decode_battery(raw) == {"soc": 78.4, "capacityKwh": 101.6, "packKwh": 79.65,
+                                     "cellAvgC": -6.0, "cellMaxC": -4.2, "cellMinC": -7.7, "coldPower": True}
   assert rv.decode_range(f_int(1, 388) + f_int(2, 2) + f_int(3, 3)) == {"rangeKm": 388, "rangeThreshold": "low", "rangeColdImpact": "yes"}
   assert rv.decode_low_voltage(f_int(1, 1)) == {"lowVoltage": "normal"}
   assert rv.decode_cold_weather(f_int(1, 60) + f_int(3, 48)) == {"coldRangeKm": 48}
@@ -240,30 +241,33 @@ def test_without_the_comma_speed_the_odometer_gives_the_distance(tmp_path):
 def test_without_the_pack_energy_the_charge_gives_the_energy(tmp_path):
   log = rv.DriveLog(str(tmp_path / "d.json"))
   # 400 km of range at 300 Wh/km with 80 % left: a 150 kWh pack
-  log.on_soc(80.0, 400, 300)
+  log.on_soc(80.0, None, 400, 300)
   log.add_distance(20000)
-  log.on_soc(78.0, 390, 300)
+  log.on_soc(78.0, None, 390, 300)
   assert log.pack_size_kwh == pytest.approx(150.0)
   assert log.to_app()["driveKwh"] == 3.0
   assert log.sources()["soc"] and not log.sources()["pack"]
 
 
-def test_a_pack_energy_that_never_moves_is_not_the_measure(tmp_path):
+def test_the_energy_is_the_charge_used_times_the_pack_size(tmp_path):
+  # Gerry's truck, 2026-12-26: pack_energy 119.8 at 69 %, the size of the pack rather than what's left
   log = rv.DriveLog(str(tmp_path / "d.json"))
   state = rv.VehicleState(log)
-  state.on_vehicle({"rangeKm": 400, "whPerKm": 300}, NOW)
-  state.on_vehicle({"soc": 80.0, "packKwh": 131.0}, NOW)
-  state.on_vehicle({"soc": 79.5, "packKwh": 131.0}, NOW)
-  assert log.drive_kwh == 0.0   # half a percent: too soon to tell
-  state.on_vehicle({"soc": 78.0, "packKwh": 131.0}, NOW)
-  assert log.drive_kwh == pytest.approx(3.0)
-  # a pack energy that goes down with the charge is used as it is
-  log2 = rv.DriveLog(str(tmp_path / "d2.json"))
-  state2 = rv.VehicleState(log2)
-  state2.on_vehicle({"rangeKm": 400, "whPerKm": 300}, NOW)
-  state2.on_vehicle({"soc": 80.0, "packKwh": 100.0}, NOW)
-  state2.on_vehicle({"soc": 78.0, "packKwh": 97.5}, NOW)
-  assert log2.drive_kwh == pytest.approx(2.5)
+  state.on_vehicle(rv.decode_battery(f_bytes(1, f_double(1, 69.0) + f_double(2, 119.8))), NOW)
+  assert state.fields["packKwh"] == pytest.approx(82.66) and state.fields["capacityKwh"] == 119.8
+  state.on_vehicle(rv.decode_battery(f_bytes(1, f_double(1, 66.5) + f_double(2, 119.7))), NOW)   # the size moves a hair
+  log.add_distance(16000)
+  assert log.drive_kwh == pytest.approx(2.5 / 100 * 119.7)
+  assert log.sources() == {"speed": True, "odometer": False, "pack": False, "soc": True}
+  assert 3.0 < log.to_app()["driveKm"] / log.to_app()["driveKwh"] < 8.0   # about 3.3 mi/kWh, not 20 to 200
+
+
+def test_drives_no_rivian_could_do_are_dropped(tmp_path):
+  path = tmp_path / "drives.json"
+  # what the first build saved: energy from the pack size's wobble
+  path.write_text(json.dumps({"done": [{"km": 40.0, "kwh": 0.11}, {"km": 30.0, "kwh": 9.0}],
+                              "current": {"km": 15.0, "kwh": 0.4}}))
+  assert rv.DriveLog(str(path)).done == [{"km": 30.0, "kwh": 9.0}]
 
 
 def test_the_bridge_logs_the_drive_once_a_minute(tmp_path):
