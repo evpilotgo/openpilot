@@ -108,6 +108,10 @@ def load_evpilot_bundles(suffix: str) -> list[custom.ModelManagerSP.ModelBundle]
   return _load_bundles(EVPILOT_MODELS_DIR / f"evpilot_models{suffix}.json")
 
 
+def is_evpilot_model(ref: str) -> bool:
+  return any(b.ref == ref for _, suffix in ModelFetcher.MODEL_SOURCES.values() for b in load_evpilot_bundles(suffix))
+
+
 def with_local_bundles(bundles: list[custom.ModelManagerSP.ModelBundle], suffix: str) -> list[custom.ModelManagerSP.ModelBundle]:
   """the catalog's bundles, then EVPilot's, then the local ones, each only if its ref and name aren't used yet"""
   out = list(bundles)

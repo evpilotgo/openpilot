@@ -5,7 +5,7 @@ Asked once per model on each comma. Raise TERMS_VERSION when the meaning of the 
 Both screens show the text, and the model manager refuses a model that wasn't accepted, however the download was requested.
 """
 from openpilot.common.params import Params
-from openpilot.sunnypilot.models.fetcher import ModelFetcher, load_evpilot_bundles
+from openpilot.sunnypilot.models.fetcher import is_evpilot_model
 
 TERMS_PARAM = "EVPilotModelTerms"  # {"version": int, "refs": [accepted model refs]}
 TERMS_VERSION = 1
@@ -23,9 +23,7 @@ def _accepted_refs(params: Params) -> list[str]:
 
 
 def needs_acceptance(params: Params, ref: str) -> bool:
-  if not any(b.ref == ref for _, suffix in ModelFetcher.MODEL_SOURCES.values() for b in load_evpilot_bundles(suffix)):
-    return False
-  return ref not in _accepted_refs(params)
+  return is_evpilot_model(ref) and ref not in _accepted_refs(params)
 
 
 def accept(params: Params, ref: str) -> None:

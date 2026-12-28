@@ -21,9 +21,10 @@ from openpilot.common.hardware.hw import Paths
 
 from openpilot.cereal import messaging, custom
 from openpilot.sunnypilot.models.evpilot_terms import needs_acceptance
-from openpilot.sunnypilot.models.fetcher import ModelFetcher, load_local_bundles
+from openpilot.sunnypilot.models.fetcher import ModelFetcher, is_evpilot_model, load_local_bundles
 from openpilot.sunnypilot.models.helpers import (ACTIVE_BUNDLE_KEYS, get_active_bundle, get_selected_bundle,
                                                   resolve_bundle_by_ref, validate_active_bundles, verify_file)
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_centering import LaneCentering, get_lane_centering
 
 # (connect, read) seconds. read is per-request inactivity, not a total cap
 DOWNLOAD_TIMEOUT = (30, 30)
@@ -462,6 +463,22 @@ class ModelManagerSP:
       finally:
         self._release_download_ref()
 
+  def _turn_on_lane_guard(self) -> None:
+    """EVPilot: selecting one of our models turns Lane Guard on. Once per selection, so the driver can still turn it off."""
+    bundles = (get_selected_bundle(self.params, source) for source in ACTIVE_BUNDLE_KEYS)
+    ref = next((b.ref for b in bundles if b is not None and is_evpilot_model(b.ref)), None)
+    done_for = self.params.get("EVPilotLaneGuardModel")
+    if ref is None:
+      if done_for is not None:
+        self.params.remove("EVPilotLaneGuardModel")  # picking one of ours again turns it on again
+      return
+    if ref == done_for:
+      return
+    if get_lane_centering(self.params) != LaneCentering.lane_guard:
+      self.params.put("LaneCentering", int(LaneCentering.lane_guard), block=True)
+      cloudlog.info(f"Lane Guard turned on for model {ref}")
+    self.params.put("EVPilotLaneGuardModel", ref, block=True)
+
   def main_thread(self) -> None:
     """Main thread for model management"""
     rk = Ratekeeper(1, print_delay_threshold=None)
@@ -481,6 +498,7 @@ class ModelManagerSP:
             self.params.put("ModelManager_DownloadRef", DEFAULT_MODEL_REF)
 
         self._process_download_requests()
+        self._turn_on_lane_guard()
 
         if self.params.get("ModelManager_ClearCache"):
           self.clear_model_cache()
