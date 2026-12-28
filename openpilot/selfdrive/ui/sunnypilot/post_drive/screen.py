@@ -8,12 +8,14 @@ from itertools import pairwise
 import numpy as np
 import raylib_nb as rl
 
+from openpilot.cereal import log
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.sunnypilot.post_drive.recorder import Drive, Mode
 from openpilot.selfdrive.ui.sunnypilot.post_drive.scenes import COLORS, Ribbon, Skyline, ease, mix
 from openpilot.selfdrive.ui.sunnypilot.post_drive.shapes import disc
+from openpilot.selfdrive.ui.sunnypilot.ui_state import ONROAD_BRIGHTNESS_TIMER_PAUSED, OnroadTimerStatus
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.ui.lib.application import FONT_SCALE, FontWeight, MouseEvent, MousePos, gui_app
 from openpilot.system.ui.lib.multilang import tr
@@ -89,6 +91,37 @@ def open_view(drive: Drive, bars: int) -> DriveView | None:
     return None
 
 
+class ParkedScreen:
+  """The truck is still on after shifting to Park, so openpilot is still onroad while the screen shows. It makes way for
+  the road as soon as the driver leaves Park, and lights a display that is dimmed or off while driving."""
+  TIME_ONROAD = 120.0  # s since the last touch, then back to the road view
+
+  def __init__(self):
+    self._used_at = 0.0
+    self._held_brightness = False
+
+  @staticmethod
+  def critical_alert() -> bool:
+    return ui_state.started and ui_state.sm["selfdriveState"].alertStatus == log.SelfdriveState.AlertStatus.critical
+
+  def opened(self) -> None:
+    self._used_at = rl.get_time()
+    self._held_brightness = ui_state.started and ui_state.onroad_brightness_timer != ONROAD_BRIGHTNESS_TIMER_PAUSED
+    if self._held_brightness:
+      ui_state.reset_onroad_sleep_timer(OnroadTimerStatus.PAUSE)
+
+  def closed(self) -> None:
+    if self._held_brightness:
+      self._held_brightness = False
+      ui_state.reset_onroad_sleep_timer(OnroadTimerStatus.RESUME)
+
+  def is_over(self) -> bool:
+    if any(e.left_down for e in gui_app.mouse_events):
+      self._used_at = rl.get_time()
+    return ui_state.started and (not ui_state.drive_recorder.parked or self.critical_alert() or
+                                 rl.get_time() - self._used_at > self.TIME_ONROAD)
+
+
 class PostDriveMici(NavWidget):
   DRAW_TIME = 3.6
   SETTLE_TIME = 1.4
@@ -102,6 +135,15 @@ class PostDriveMici(NavWidget):
     self._page = 0
     self._page_filter = FirstOrderFilter(0.0, 0.08, 1 / gui_app.target_fps)
     self._press: MousePos | None = None
+    self._parked_screen = ParkedScreen()
+
+  def show_event(self):
+    super().show_event()
+    self._parked_screen.opened()
+
+  def hide_event(self):
+    super().hide_event()
+    self._parked_screen.closed()
 
   def show(self, drive: Drive) -> None:
     self._view = open_view(drive, bars=42)
@@ -127,6 +169,8 @@ class PostDriveMici(NavWidget):
   def _render(self, rect: rl.Rectangle) -> None:
     if self._view is None:
       return
+    if self._parked_screen.is_over():
+      self.dismiss()
     now = rl.get_time()
     if self._start is None:
       self._start = now + self.START_DELAY
@@ -199,7 +243,21 @@ class PostDriveBig(Widget):
     self._view: DriveView | None = None
     self._start: float | None = None
     self._done = Button(tr("Done"), self._close, font_size=48, button_style=ButtonStyle.NORMAL)
-    device.add_interactive_timeout_callback(self._close)
+    device.add_interactive_timeout_callback(self._on_interactive_timeout)
+    self._parked_screen = ParkedScreen()
+
+  def show_event(self):
+    super().show_event()
+    self._parked_screen.opened()
+
+  def hide_event(self):
+    super().hide_event()
+    self._parked_screen.closed()
+
+  def _on_interactive_timeout(self) -> None:
+    # onroad that is after 10 s, and the display stays on
+    if not ui_state.started:
+      self._close()
 
   def show(self, drive: Drive) -> None:
     self._view = open_view(drive, bars=110)
@@ -213,7 +271,7 @@ class PostDriveBig(Widget):
       gui_app.pop_widget()
 
   def _render(self, rect: rl.Rectangle) -> None:
-    if ui_state.started:
+    if self._parked_screen.is_over():
       self._close()
       return
     if self._view is None:

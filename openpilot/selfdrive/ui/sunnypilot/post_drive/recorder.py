@@ -10,17 +10,22 @@ from enum import IntEnum
 
 import numpy as np
 
+from opendbc.car.structs import car
+
 from openpilot.cereal import custom
 from openpilot.common.constants import CV
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
 
+GearShifter = car.CarState.GearShifter
 MADSState = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
 
 SAMPLE_TIME = 1.0  # s
 MAX_GAP = 5.0  # s without carState that are still counted, at the last speed
 MOVING = 0.3  # m/s
 MIN_DISTANCE = 30.0  # m, less isn't a drive: the truck was only switched on
+PARK_TIME = 1.0  # s in Park before the drive counts as over
+MOVED_AGAIN = 2.0  # m after which parking once more ends the drive once more
 PARKING_DISTANCE = 500.0  # m, taking over this close to the end is arriving, not a takeover
 
 GPS_MAX_ERROR = 50.0  # m
@@ -143,8 +148,12 @@ def read_efficiency(before: int | None, distance: float, path: str = DRIVES_FILE
 
 
 class DriveRecorder:
+  """A drive ends when the driver shifts to Park. The Rivian has no ignition to turn off: it stays on until about 5 s
+  after a door opens, when the driver is already getting out. Turning off only ends a drive that didn't end in Park.
+  Driving on afterwards without the truck turning off continues the same drive."""
   def __init__(self):
     self._recording = False
+    self.parked = False
     self._finished: Drive | None = None
     self._reset()
 
@@ -160,6 +169,9 @@ class DriveRecorder:
     self._fixes: list[tuple[float, float, float]] = []
     self._fix_time = 0
     self._rejected = 0
+    self._park_time = 0.0
+    self._ended_at = 0.0  # m, where the drive last ended
+    self.parked = False
 
   def update(self, started: bool, sm) -> None:
     """Every UI frame, also while the screen is off"""
@@ -170,13 +182,21 @@ class DriveRecorder:
         self._reset()
       if sm.updated["carState"]:
         self._on_car(sm)
+        if self._park_time >= PARK_TIME:
+          self._end("park")
     elif self._recording:
       self._recording = False
-      try:
-        self._finished = self._finish()
-      except Exception:  # never at the cost of the UI
-        cloudlog.exception("post_drive.finish_failed")
-        self._finished = None
+      self._end("off")
+
+  def _end(self, how: str) -> None:
+    if self._s - self._ended_at < MOVED_AGAIN:
+      return
+    self._ended_at = self._s
+    try:
+      self._finished = self._finish(how)
+    except Exception:  # never at the cost of the UI
+      cloudlog.exception("post_drive.finish_failed")
+      self._finished = None
 
   def take(self) -> Drive | None:
     """The drive that just ended, once. None when the truck didn't go anywhere."""
@@ -185,9 +205,15 @@ class DriveRecorder:
 
   def _on_car(self, sm) -> None:
     now = sm.logMonoTime["carState"]
+    self.parked = sm["carState"].gearShifter == GearShifter.park
+    if not self.parked:
+      self._park_time = 0.0
+      self._finished = None  # driving on before it was shown
     if self._car_time is not None and now > self._car_time:
       dt = min((now - self._car_time) * 1e-9, MAX_GAP)
       self._t += dt
+      if self.parked and self._v_ego == 0:
+        self._park_time += dt
       self._s += self._v_ego * dt
       self._mode_time[drive_mode(sm["selfdriveState"], sm["selfdriveStateSP"].mads)] += dt
     self._car_time = now
@@ -220,14 +246,15 @@ class DriveRecorder:
     self._rejected = 0
     self._fixes.append((self._s, lat, lon))
 
-  def _finish(self) -> Drive | None:
+  def _finish(self, how: str) -> Drive | None:
+    samples = list(self._samples)  # the drive may go on
     if self._t > self._sampled_at:
-      self._samples.append((self._t, self._s, self._mode_time.index(max(self._mode_time))))
+      samples.append((self._t, self._s, self._mode_time.index(max(self._mode_time))))
     if self._s < MIN_DISTANCE:
       return None
 
     # leave out sitting in the truck before setting off and after parking
-    data = np.array(self._samples)
+    data = np.array(samples)
     moved = np.flatnonzero(np.diff(data[:, 1]) > 0)
     data = data[moved[0]:moved[-1] + 2]
     t, s, mode = data[:, 0] - data[0, 0], data[:, 1], data[:, 2].astype(int)
@@ -237,6 +264,6 @@ class DriveRecorder:
     route = build_route(s, *fixes.T)
     drive = Drive(t, s, mode, *(route or (None, 0)), mi_per_kwh=read_efficiency(self._efficiency_before, self._s))
     # how it went, never where
-    cloudlog.event("post_drive.finished", km=round(drive.distance / 1000, 2), minutes=round(drive.duration / 60, 1), route=route is not None,
+    cloudlog.event("post_drive.finished", how=how, km=round(drive.distance / 1000, 2), minutes=round(drive.duration / 60, 1), route=route is not None,
                    fixes=len(fixes), takeovers=len(drive.takeovers), efficiency=drive.mi_per_kwh is not None)
     return drive

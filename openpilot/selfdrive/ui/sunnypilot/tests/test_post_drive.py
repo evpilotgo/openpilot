@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from openpilot.selfdrive.ui.sunnypilot.post_drive import recorder as rec
-from openpilot.selfdrive.ui.sunnypilot.post_drive.recorder import Drive, DriveRecorder, MADSState, Mode, read_efficiency
+from openpilot.selfdrive.ui.sunnypilot.post_drive.recorder import Drive, DriveRecorder, GearShifter, MADSState, Mode, read_efficiency
 
 HZ = 10
 LAT, LON = 30.0, -97.0
@@ -31,11 +31,11 @@ class Sim:
       self.step(v, mode)
     return self
 
-  def step(self, v=0.0, mode=Mode.YOU):
+  def step(self, v=0.0, mode=Mode.YOU, gear=GearShifter.drive):
     steer = mode in (Mode.ENGAGED, Mode.STEERING)
     lat = LAT + math.degrees((self.y + self.offset[1]) / 6371000)
     lon = LON + math.degrees((self.x + self.offset[0]) / 6371000 / math.cos(math.radians(LAT)))
-    data = {"carState": NS(vEgo=v), "selfdriveState": NS(enabled=mode in (Mode.ENGAGED, Mode.SPEED)),
+    data = {"carState": NS(vEgo=v, gearShifter=gear), "selfdriveState": NS(enabled=mode in (Mode.ENGAGED, Mode.SPEED)),
             "selfdriveStateSP": NS(mads=NS(available=True, enabled=steer, state=MADSState.enabled if steer else MADSState.disabled)),
             "gpsLocationExternal": NS(latitude=lat, longitude=lon, horizontalAccuracy=3.0)}
 
@@ -43,6 +43,12 @@ class Sim:
       updated = {"carState": True}
       logMonoTime = {"carState": self.now, "gpsLocationExternal": self.now}
     self.recorder.update(True, SM(data))
+
+  def shift_to_park(self, seconds=2.0) -> Drive | None:
+    for _ in range(round(seconds * HZ)):
+      self.now += 10**9 // HZ
+      self.step(gear=GearShifter.park)
+    return self.recorder.take()
 
   def park(self) -> Drive | None:
     self.recorder.update(False, None)
@@ -92,6 +98,41 @@ def test_taken_once_and_starts_over(sim):
   assert sim.drive(60, 10).park() is not None
   assert sim.recorder.take() is None
   assert sim.drive(30, 10).park().distance == pytest.approx(300, rel=.05)
+
+
+def test_ends_in_park(sim):
+  d = sim.drive(60, 10).drive(5, 0).shift_to_park()
+  assert d.distance == pytest.approx(600, rel=.02)
+  assert sim.recorder.parked
+  assert sim.shift_to_park(60) is None  # once
+  assert sim.park() is None  # and not again when the truck turns off
+
+
+def test_park_before_driving_or_for_a_moment(sim):
+  assert sim.shift_to_park(60) is None
+  assert sim.drive(60, 10).shift_to_park(0.5) is None
+  assert sim.drive(1, 0).recorder.take() is None
+  assert not sim.recorder.parked
+
+
+def test_driving_on_continues_the_drive(sim):
+  first = sim.drive(60, 10).shift_to_park()
+  second = sim.drive(60, 10, Mode.ENGAGED).shift_to_park()
+  assert first.distance == pytest.approx(600, rel=.02)
+  assert second.distance == pytest.approx(1200, rel=.02)
+
+
+def test_not_taken_before_driving_on(sim):
+  sim.drive(60, 10)
+  for _ in range(20):
+    sim.now += 10**9 // HZ
+    sim.step(gear=GearShifter.park)
+  sim.drive(1, 5)
+  assert sim.recorder.take() is None
+
+
+def test_turned_off_without_park(sim):
+  assert sim.drive(60, 10).park() is not None
 
 
 def test_ui_stall_is_counted_up_to_a_limit(sim):
