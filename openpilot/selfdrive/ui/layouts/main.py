@@ -88,8 +88,8 @@ class MainLayout(Widget):
       self._set_mode_for_state()
 
     # after shifting to Park, but not over the settings
-    if (drive := ui_state.drive_recorder.take()) is not None and self._current_mode != MainState.SETTINGS:
-      self._post_drive.show(drive)
+    if (drive := ui_state.drive_recorder.take()) is not None:
+      self._post_drive.show(drive, open_screen=self._current_mode != MainState.SETTINGS)
 
   def _set_mode_for_state(self):
     # Don't go onroad if body, home is onroad

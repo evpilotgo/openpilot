@@ -1,10 +1,11 @@
 """Records the drive in progress for the screen shown after it: speed, who was driving, and where.
 
-Kept in memory only. Nothing is written to disk or sent anywhere, and the next drive replaces it.
+Kept in memory only, and the next drive replaces it. Nothing is sent anywhere. Only its totals are saved, see history.py.
 """
 import json
 import math
 import os
+import uuid
 from dataclasses import dataclass, field
 from enum import IntEnum
 
@@ -169,6 +170,7 @@ class DriveRecorder:
     self._fixes: list[tuple[float, float, float]] = []
     self._fix_time = 0
     self._rejected = 0
+    self.key = uuid.uuid4().hex  # of this drive
     self._park_time = 0.0
     self._ended_at = 0.0  # m, where the drive last ended
     self.parked = False
@@ -197,6 +199,11 @@ class DriveRecorder:
     except Exception:  # never at the cost of the UI
       cloudlog.exception("post_drive.finish_failed")
       self._finished = None
+
+  @property
+  def position(self) -> tuple[float, float] | None:
+    """where GPS last had the truck on this drive"""
+    return self._fixes[-1][1:] if self._fixes else None
 
   def take(self) -> Drive | None:
     """The drive that just ended, once. None when the truck didn't go anywhere."""

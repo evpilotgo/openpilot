@@ -13,8 +13,9 @@ from openpilot.cereal import log
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.ui.sunnypilot.post_drive.history import History, Week
 from openpilot.selfdrive.ui.sunnypilot.post_drive.recorder import Drive, Mode
-from openpilot.selfdrive.ui.sunnypilot.post_drive.scenes import COLORS, Ribbon, Skyline, ease, mix
+from openpilot.selfdrive.ui.sunnypilot.post_drive.scenes import COLORS, Ribbon, Skyline, WeekBars, ease, mix
 from openpilot.selfdrive.ui.sunnypilot.post_drive.shapes import disc, line
 from openpilot.selfdrive.ui.sunnypilot.ui_state import ONROAD_BRIGHTNESS_TIMER_PAUSED, OnroadTimerStatus
 from openpilot.selfdrive.ui.ui_state import device, ui_state
@@ -64,6 +65,44 @@ def percent(part: float, whole: float) -> int:
   return min(value, 99) if whole - part > 1.0 else value
 
 
+def mode_label(mode: Mode | None) -> str:
+  return {Mode.ENGAGED: tr("engaged"), Mode.STEERING: tr("steering"), Mode.SPEED: tr("speed control"), None: tr("driven")}[mode]
+
+
+class WeekView:
+  def __init__(self, week: Week):
+    self.week = week
+    self.bars = WeekBars(week)
+    by_mode = week.by_mode
+    self.modes = [m for m in WeekBars.ORDER if by_mode[m] > 0]
+    self.main = next((m for m in self.modes if m != Mode.YOU), None)
+    self.share = percent(by_mode[self.main], week.distance) if self.main is not None else 0
+    self.drives = tr("1 drive") if week.drives == 1 else tr("{} drives").format(week.drives)
+    names = (tr("mon"), tr("tue"), tr("wed"), tr("thu"), tr("fri"), tr("sat"), tr("sun"))
+    self.day_names = [names[d.weekday()] for d in week.days]
+
+  def draw_bars(self, t: float, x0: float, x1: float, base: float, height: float, width: float, size: int, label_down: float) -> None:
+    for i, (x, y) in enumerate(self.bars.draw(t, x0, x1, base, height, width)):
+      today = i == len(self.day_names) - 1
+      weight = FontWeight.BOLD if today else FontWeight.NORMAL
+      text(weight, self.day_names[i], x, base + label_down, size, WHITE if today else GREY, align=0.5)
+      if (meters := sum(self.week.by_day[i].values())) > 0:
+        value = distance_text(meters)[0]
+        text(FontWeight.MEDIUM, f"{float(value):.0f}" if float(value) >= 10 else value, x, y - size * 0.3, size, LIGHT, alpha=t * 2, align=0.5)
+
+
+def open_week(drive: Drive) -> WeekView | None:
+  """Saves the drive and looks up its week"""
+  try:
+    history = History()
+    history.save(ui_state.drive_recorder.key, drive, ui_state.drive_recorder.position)
+    week = history.week()
+    return WeekView(week) if week is not None else None
+  except Exception:  # never at the cost of the UI
+    cloudlog.exception("post_drive.week_failed")
+    return None
+
+
 class DriveView:
   """What both screens show of a drive"""
   def __init__(self, drive: Drive, bars: int):
@@ -73,7 +112,7 @@ class DriveView:
     self.modes = drive.modes()
     # a drive with only steering is about the steering
     self.main = next((m for m in self.modes if m != Mode.YOU), None)
-    self.main_label = {Mode.ENGAGED: tr("engaged"), Mode.STEERING: tr("steering"), Mode.SPEED: tr("speed control"), None: tr("driven")}[self.main]
+    self.main_label = mode_label(self.main)
 
   def stats(self, progress: float) -> dict[str, float]:
     along = self.drive.s if self.ribbon else self.drive.t
@@ -133,6 +172,7 @@ class PostDriveMici(NavWidget):
   SETTLE_TIME = 1.4
   START_DELAY = 0.3  # while it slides in
   SWIPE = 40
+  BACK_WIDTH = 180  # a tap there goes back
   PEEK_AT, PEEK_TIME, PEEK = DRAW_TIME + 1.8, 0.9, 0.14  # the second page peeks in once, that part of the width
 
   def __init__(self):
@@ -143,6 +183,8 @@ class PostDriveMici(NavWidget):
     self._page_filter = FirstOrderFilter(0.0, 0.08, 1 / gui_app.target_fps)
     self._press: MousePos | None = None
     self._touched = False
+    self._week: WeekView | None = None
+    self._week_since: float | None = None  # when it first came up
     self._parked_screen = ParkedScreen()
 
   def show_event(self):
@@ -153,7 +195,13 @@ class PostDriveMici(NavWidget):
     super().hide_event()
     self._parked_screen.closed()
 
-  def show(self, drive: Drive) -> None:
+  def show(self, drive: Drive, open_screen: bool = True) -> None:
+    """The drive counts for the week either way"""
+    week = open_week(drive)
+    if not open_screen:
+      return
+    self._week = week
+    self._week_since = None
     self._view = open_view(drive, bars=42)
     if self._view is None:
       return
@@ -172,9 +220,16 @@ class PostDriveMici(NavWidget):
       dx, dy = mouse_event.pos.x - self._press.x, mouse_event.pos.y - self._press.y
       self._press = None
       if abs(dx) > self.SWIPE and abs(dx) > abs(dy):
-        self._page = 1 if dx < 0 else 0
+        self._page = min(max(self._page + (1 if dx < 0 else -1), 0), self._pages - 1)
       elif abs(dx) < 15 and abs(dy) < 15:
-        self._page = 1 - self._page
+        if self._page > 0 and mouse_event.pos.x < self._rect.x + self.BACK_WIDTH:
+          self._page -= 1
+        else:
+          self._page = (self._page + 1) % self._pages
+
+  @property
+  def _pages(self) -> int:
+    return 2 if self._week is None else 3
 
   def _render(self, rect: rl.Rectangle) -> None:
     if self._view is None:
@@ -194,15 +249,19 @@ class PostDriveMici(NavWidget):
 
     if page < 1:
       self._draw_drive(rect.x - page * rect.width, rect.y, t)
-    if page > 0:
+    if 0 < page < 2:
       self._draw_stats(rect.x + (1 - page) * rect.width, rect.y, t)
-    self._draw_page_dots(rect.x + rect.width / 2 - 16, rect.y + 222, page)
+    if page > 1 and self._week is not None:
+      if self._week_since is None:
+        self._week_since = now
+      self._draw_week(self._week, rect.x + (2 - page) * rect.width, rect.y, now - self._week_since, t)
+    self._draw_page_dots(rect.x + rect.width / 2 - 16, rect.y + 222, page, self._pages)
 
   @staticmethod
-  def _draw_page_dots(x: float, y: float, page: float) -> None:
+  def _draw_page_dots(x: float, y: float, page: float, pages: int) -> None:
     """The page that shows is a long one"""
-    x -= 15
-    for i in range(2):
+    x -= 15 + 8 * (pages - 2)
+    for i in range(pages):
       on = max(0.0, 1 - abs(page - i))
       w = 14 * on
       line(np.array([[x, y], [x + w + 0.01, y]]), 8, np.array([WHITE]), 0.4 + 0.6 * on)
@@ -271,6 +330,20 @@ class PostDriveMici(NavWidget):
       text(FontWeight.MEDIUM, unit, cx + w + 8, cy + 53, 32)
       text(FontWeight.NORMAL, label, cx, cy + 85, 30, GREY)
     self._draw_page_button(x + 12, y + 206, tr("back"), False, t, 1.0)
+    if self._week is not None:
+      self._draw_page_button(x + 524, y + 206, tr("this week"), True, t, 1.0)
+
+  def _draw_week(self, view: WeekView, x: float, y: float, since: float, t: float) -> None:
+    miles, unit = distance_text(view.week.distance)
+    value, labels = (miles, (f"{unit} {mode_label(None)}", " ".join(duration_text(view.week.duration)))) if view.main is None else \
+                    (f"{view.share}%", (mode_label(view.main), f"{miles} {unit}"))
+    left = x + 28 + text(FontWeight.BOLD, value, x + 16, y + 68, 74)
+    right = text(FontWeight.BOLD, tr("this week"), x + 520, y + 39, 32, align=1)
+    text(FontWeight.NORMAL, view.drives, x + 520, y + 68, 26, GREY, align=1)
+    text(FontWeight.MEDIUM, labels[0], left, y + 39, fit(FontWeight.MEDIUM, labels[0], 34, x + 520 - right - 12 - left))
+    text(FontWeight.MEDIUM, labels[1], left, y + 68, 28, GREY)
+    view.draw_bars(since, x + 8, x + 528, y + 174, 68, 44, 24, 24)
+    self._draw_page_button(x + 12, y + 206, tr("back"), False, t, 1.0)
 
 
 class PostDriveBig(Widget):
@@ -282,6 +355,9 @@ class PostDriveBig(Widget):
     self._view: DriveView | None = None
     self._start: float | None = None
     self._done = Button(tr("Done"), self._close, font_size=48, button_style=ButtonStyle.NORMAL)
+    self._week: WeekView | None = None
+    self._week_since: float | None = None  # while it shows
+    self._week_button = Button(tr("This week"), self._toggle_week, font_size=48, button_style=ButtonStyle.NORMAL)
     device.add_interactive_timeout_callback(self._on_interactive_timeout)
     self._parked_screen = ParkedScreen()
 
@@ -298,12 +374,28 @@ class PostDriveBig(Widget):
     if not ui_state.started:
       self._close()
 
-  def show(self, drive: Drive) -> None:
+  def show(self, drive: Drive, open_screen: bool = True) -> None:
+    """The drive counts for the week either way"""
+    week = open_week(drive)
+    if not open_screen:
+      return
+    self._week = week
+    self._week_since = None
+    self._week_button.set_text(tr("This week"))
     self._view = open_view(drive, bars=110)
     if self._view is None:
       return
     self._start = None
     gui_app.push_widget(self)
+
+  def _toggle_week(self) -> None:
+    self._week_since = rl.get_time() if self._week_since is None else None
+    self._week_button.set_text(tr("This week") if self._week_since is None else tr("This drive"))
+
+  def _draw_buttons(self, y: float) -> None:
+    self._done.render(rl.Rectangle(2160 - self.MARGIN - 260, y, 260, 112))
+    if self._week is not None:
+      self._week_button.render(rl.Rectangle(2160 - self.MARGIN - 260 - 24 - 300, y, 300, 112))
 
   def _close(self) -> None:
     if gui_app.get_active_widget() is self:
@@ -322,14 +414,16 @@ class PostDriveBig(Widget):
     progress = ease(t / self.DRAW_TIME)
     stats = self._view.stats(progress)
     rl.draw_rectangle_rec(rect, rl.BLACK)
-    if self._view.ribbon is not None:
+    if self._week is not None and self._week_since is not None:
+      self._draw_week(self._week, now - self._week_since)
+    elif self._view.ribbon is not None:
       self._view.ribbon.draw(t, progress, (80, 330, 1700, 510), 8)
       self._draw_headline(stats, beside=False)
       text(FontWeight.BOLD, tr("Nice drive!"), 800, 152, 92)
       text(FontWeight.NORMAL, tr("Today's trip"), 804, 222, 52, GREY)
-      self._draw_legend(vertical=True)
+      self._draw_legend(self._view.modes, vertical=True)
       self._draw_stats(stats, y=952, x0=self.MARGIN, x1=2160 - self.MARGIN)
-      self._done.render(rl.Rectangle(2160 - self.MARGIN - 260, 56, 260, 112))
+      self._draw_buttons(56)
     else:
       spots = self._view.skyline.draw(progress, self.MARGIN, 2160 - self.MARGIN, 892, 325, 1.9)
       if len(spots) <= MAX_LABELS and all(b[0] - a[0] > 230 for a, b in pairwise(spots)):
@@ -339,9 +433,29 @@ class PostDriveBig(Widget):
       self._draw_headline(stats, beside=True, down=88)
       w = text(FontWeight.BOLD, tr("Nice drive!"), self.MARGIN, 92, 72)
       text(FontWeight.NORMAL, tr("Today's trip"), self.MARGIN + w + 32, 92, 52, GREY)
-      self._draw_legend(vertical=False)
+      self._draw_legend(self._view.modes, vertical=False)
       self._draw_stats(stats, y=236, x0=1070, x1=2160 - self.MARGIN)
-      self._done.render(rl.Rectangle(2160 - self.MARGIN - 260, 940, 260, 112))
+      self._draw_buttons(940)
+
+  def _draw_week(self, view: WeekView, since: float) -> None:
+    week = view.week
+    w = text(FontWeight.BOLD, tr("This week"), self.MARGIN, 92, 72)
+    text(FontWeight.NORMAL, view.drives, self.MARGIN + w + 32, 92, 52, GREY)
+    total, unit = distance_text(week.distance)
+    if view.main is None:
+      w = text(FontWeight.BOLD, total, 52, 324, 236)
+      lines = [f"{unit} {mode_label(None)}"]
+    else:
+      w = text(FontWeight.BOLD, f"{view.share}%", 52, 324, 236)
+      lines = [mode_label(view.main), tr("{} of {}").format(distance_text(week.by_mode[view.main])[0], f"{total} {unit}")]
+    for i, string in enumerate(lines):
+      text(FontWeight.MEDIUM, string, 52 + w + 36, 324 - 65 * (len(lines) - 1 - i), 52)
+    cells = [(*duration_text(week.duration), tr("Drive time")), (str(week.takeovers), "", tr("Takeovers")),
+             (*distance_text(week.longest), tr("Longest stretch"))]
+    self._draw_cells(cells, cells, 236, 1130, 2160 - self.MARGIN)
+    view.draw_bars(since, self.MARGIN, 2160 - self.MARGIN, 840, 380, 150, 42, 56)
+    self._draw_legend(view.modes, vertical=False, speed=False)
+    self._draw_buttons(940)
 
   def _draw_headline(self, stats: dict[str, float], beside: bool, down: int = 0) -> None:
     view = self._view
@@ -359,26 +473,31 @@ class PostDriveBig(Widget):
       else:
         text(FontWeight.MEDIUM, string, self.MARGIN, 318, 52)
 
-  def _draw_legend(self, vertical: bool) -> None:
+  def _draw_legend(self, modes: list[Mode], vertical: bool, speed: bool = True) -> None:
     labels = {Mode.ENGAGED: tr("Engaged"), Mode.STEERING: tr("Steering"), Mode.SPEED: tr("Speed"), Mode.YOU: tr("You")}
     x, y = (1822, 258) if vertical else (self.MARGIN, 1012)
-    for mode in self._view.modes:
+    for mode in modes:
       disc(x + 13, y - 14, 13, COLORS[mode])
       w = text(FontWeight.NORMAL, labels[mode], x + 40, y, 40, LIGHT)
       x, y = (x, y + 62) if vertical else (x + w + 110, y)
-    text(FontWeight.NORMAL, tr("Taller is faster"), x, y, 40, LIGHT)
+    if speed:
+      text(FontWeight.NORMAL, tr("Taller is faster"), x, y, 40, LIGHT)
 
   def _draw_stats(self, stats: dict[str, float], y: float, x0: float, x1: float) -> None:
     cells = [(*duration_text(stats["duration"]), tr("Drive time")), (str(stats["takeovers"]), "", tr("Takeovers")),
              (*distance_text(stats["longest"]), tr("Longest stretch"))]
     if self._view.drive.mi_per_kwh is not None:
       cells.append(self._view.last_stat(stats))
-    # by the widest each column gets, so nothing moves while the numbers count
     final = self._view.drive.at_end
-    wide = [duration_text(final["duration"]), (str(final["takeovers"]), ""), distance_text(final["longest"])]
-    wide += [(c[0], c[1]) for c in cells[3:]]
-    widths = [max(measure_text_cached(gui_app.font(FontWeight.SEMI_BOLD), v, 84).x + measure_text_cached(gui_app.font(FontWeight.SEMI_BOLD), u, 48).x + 16,
-                  measure_text_cached(gui_app.font(FontWeight.NORMAL), c[2], 42).x) for (v, u), c in zip(wide, cells, strict=True)]
+    widest = [duration_text(final["duration"]), (str(final["takeovers"]), ""), distance_text(final["longest"])] + [c[:2] for c in cells[3:]]
+    self._draw_cells(cells, widest, y, x0, x1)
+
+  @staticmethod
+  def _draw_cells(cells: list[tuple[str, str, str]], widest: list[tuple], y: float, x0: float, x1: float) -> None:
+    """widest has the values and units to make room for, so nothing moves while the numbers count"""
+    semi_bold = gui_app.font(FontWeight.SEMI_BOLD)
+    widths = [max(measure_text_cached(semi_bold, w[0], 84).x + measure_text_cached(semi_bold, w[1], 48).x + 16,
+                  measure_text_cached(gui_app.font(FontWeight.NORMAL), c[2], 42).x) for w, c in zip(widest, cells, strict=True)]
     gap = (x1 - x0 - sum(widths)) / (len(cells) - 1)
     x = x0
     for (value, unit, label), width in zip(cells, widths, strict=True):

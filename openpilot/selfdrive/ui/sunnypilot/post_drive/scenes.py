@@ -3,8 +3,10 @@ enough GPS the same speeds as a row of bars that a truck drives past."""
 import math
 
 import numpy as np
+import raylib_nb as rl
 
 from openpilot.common.constants import CV
+from openpilot.selfdrive.ui.sunnypilot.post_drive.history import Week
 from openpilot.selfdrive.ui.sunnypilot.post_drive.recorder import Drive, Mode
 from openpilot.selfdrive.ui.sunnypilot.post_drive.shapes import disc, line, pack, polygon, quads, segments, triangles
 
@@ -140,9 +142,28 @@ def draw_truck(x: float, y: float, scale: float, lights: bool) -> None:
       disc(x + wheel * scale, y - 9 * scale, r * scale, color)
 
 
-class Skyline:
-  CAP = np.linspace(math.pi, 2 * math.pi, 9)
+CAP = np.linspace(math.pi, 2 * math.pi, 9)
 
+
+def bars(x: np.ndarray, top: np.ndarray, w: float, h: np.ndarray, rgb: np.ndarray) -> None:
+  """Bars with a round top, all at once"""
+  r = np.minimum(w / 2, h)
+  full, clear = pack(rgb, 1.0), pack(rgb, 0.0)
+  left, right, low = x, x + w, top + h
+  quads(np.column_stack((left, top + r)), np.column_stack((right, top + r)), np.column_stack((right, low)), np.column_stack((left, low)), full, full)
+  arc = np.column_stack((np.cos(CAP), np.sin(CAP)))
+  center = np.column_stack((x + w / 2, top + r))
+  size = np.column_stack((np.full(len(x), w / 2), r))
+  ring = center[:, None] + arc[None] * size[:, None]  # (bar, point, 2)
+  outer = ring + arc[None] * 0.7
+  parts = len(CAP) - 1
+  fan = np.stack((np.repeat(center[:, None], parts, axis=1), ring[:, :-1], ring[:, 1:]), axis=2)
+  triangles(fan.reshape(-1, 2), np.repeat(full, parts * 3))
+  quads(ring[:, :-1].reshape(-1, 2), ring[:, 1:].reshape(-1, 2), outer[:, 1:].reshape(-1, 2), outer[:, :-1].reshape(-1, 2),
+        np.repeat(full, parts), np.repeat(clear, parts))
+
+
+class Skyline:
   def __init__(self, drive: Drive, bars: int):
     n = max(min(bars, len(drive.t) - 1), 1)
     edges = np.linspace(0, drive.t[-1], n + 1)
@@ -168,7 +189,7 @@ class Skyline:
     grow = 1 - (1 - a) ** 3 * np.cos(a * 5)  # overshoots a little
     passed = a > 0
     h = np.where(passed, np.maximum(self._height * height * grow, 4 * scale), 3 * scale)
-    self._bars(x, base - h, w, h, np.where(passed[:, None], self._rgb, 32))
+    bars(x, base - h, w, h, np.where(passed[:, None], self._rgb, 32))
 
     line(np.array([[0.0, road_y + 2 * scale], [x0 + x1, road_y + 2 * scale]]), max(2 * scale, 2.0), np.array([[74, 74, 74]]))
     shown = []
@@ -180,19 +201,46 @@ class Skyline:
     draw_truck(x0 + half + (x1 - x0 - 2 * half) * progress, road_y, scale, progress < 1)
     return shown
 
-  def _bars(self, x: np.ndarray, top: np.ndarray, w: float, h: np.ndarray, rgb: np.ndarray) -> None:
-    """Bars with a round top, all at once"""
-    r = np.minimum(w / 2, h)
-    full, clear = pack(rgb, 1.0), pack(rgb, 0.0)
-    left, right, low = x, x + w, top + h
-    quads(np.column_stack((left, top + r)), np.column_stack((right, top + r)), np.column_stack((right, low)), np.column_stack((left, low)), full, full)
-    arc = np.column_stack((np.cos(self.CAP), np.sin(self.CAP)))
-    center = np.column_stack((x + w / 2, top + r))
-    size = np.column_stack((np.full(len(x), w / 2), r))
-    ring = center[:, None] + arc[None] * size[:, None]  # (bar, point, 2)
-    outer = ring + arc[None] * 0.7
-    parts = len(self.CAP) - 1
-    fan = np.stack((np.repeat(center[:, None], parts, axis=1), ring[:, :-1], ring[:, 1:]), axis=2)
-    triangles(fan.reshape(-1, 2), np.repeat(full, parts * 3))
-    quads(ring[:, :-1].reshape(-1, 2), ring[:, 1:].reshape(-1, 2), outer[:, 1:].reshape(-1, 2), outer[:, :-1].reshape(-1, 2),
-          np.repeat(full, parts), np.repeat(clear, parts))
+
+class WeekBars:
+  """A bar for each day, stacked by who drove"""
+  ORDER = (Mode.ENGAGED, Mode.STEERING, Mode.SPEED, Mode.YOU)  # from the bottom
+
+  def __init__(self, week: Week):
+    self._parts = np.array([[day[m] for m in self.ORDER] for day in week.by_day])
+    self._parts /= max(self._parts.sum(axis=1).max(), 1.0)
+
+  def draw(self, t: float, x0: float, x1: float, base: float, height: float, width: float) -> list[tuple[float, float]]:
+    """t since it came up. Returns the middle and top of each bar"""
+    step = (x1 - x0) / len(self._parts)
+    tops = []
+    for i, parts in enumerate(self._parts):
+      grow = 1 - (1 - min(max((t - 0.07 * i) / 0.6, 0.0), 1.0)) ** 3
+      x = round(x0 + step * i + (step - width) / 2)
+      y = float(base)
+      for m, part in zip(self.ORDER, parts, strict=True):
+        h = part * height * grow
+        self._block(x, y, width, h, COLORS[m])
+        y -= h
+      if parts.sum() == 0:
+        self._block(x, y, width, 3 * width / 44, (56, 56, 56))
+      self._round_top(x, y, width, min(width * 0.12, base - y))
+      tops.append((x + width / 2, y))
+    return tops
+
+  @staticmethod
+  def _block(x: float, y: float, w: float, h: float, rgb) -> None:
+    color = pack([rgb])
+    quads(np.array([[x, y - h]]), np.array([[x + w, y - h]]), np.array([[x + w, y]]), np.array([[x, y]]), color, color)
+
+  @staticmethod
+  def _round_top(x: float, y: float, w: float, r: float) -> None:
+    """Takes the corners off with the background"""
+    if r < 1:
+      return
+    turn = np.linspace(0, math.pi / 2, 7)
+    for corner, way in ((x, 1), (x + w, -1)):
+      arc = np.column_stack((corner + way * (r - r * np.cos(turn)), y + r - r * np.sin(turn)))
+      outside = np.array([corner - way, y - 1])
+      triangles(np.concatenate((outside[None], [[corner - way, y + r]], arc, [[corner + way * r, y - 1]])),
+                np.full(len(arc) + 3, pack((0, 0, 0))), rl.cpu.TRIANGLE_FAN)
