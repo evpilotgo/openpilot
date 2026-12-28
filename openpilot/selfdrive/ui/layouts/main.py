@@ -15,6 +15,8 @@ if gui_app.sunnypilot_ui():
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.settings import SettingsLayoutSP as SettingsLayout
   from openpilot.selfdrive.ui.sunnypilot.layouts.home import HomeLayoutSP as HomeLayout
 
+from openpilot.selfdrive.ui.sunnypilot.post_drive.screen import PostDriveBig
+
 
 class MainState(IntEnum):
   HOME = 0
@@ -36,6 +38,7 @@ class MainLayout(Widget):
     self._home_layout = HomeLayout()
     self._home_body_layout = BodyLayout()
     self._settings_layout = SettingsLayout()
+    self._post_drive = PostDriveBig()
     self._layouts: dict[MainState, Widget] = {
       MainState.HOME: self._home_layout,
       MainState.SETTINGS: self._settings_layout,
@@ -83,6 +86,8 @@ class MainLayout(Widget):
       self._prev_onroad = ui_state.started
 
       self._set_mode_for_state()
+      if not ui_state.started and (drive := ui_state.drive_recorder.take()) is not None:
+        self._post_drive.show(drive)
 
   def _set_mode_for_state(self):
     # Don't go onroad if body, home is onroad
