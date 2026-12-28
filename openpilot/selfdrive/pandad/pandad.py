@@ -83,9 +83,10 @@ def log_panda_at_start(health: dict, debug: str, uptime: float) -> None:
   deadline = time.monotonic() + 300
   while not system_time_valid() and time.monotonic() < deadline:
     time.sleep(1)
+  # not debug=, that logs it at debug level and logmessaged drops it
   cloudlog.event("panda at start", external_power=HARDWARE.started_by_external_power(), device_uptime=uptime,
                  panda_uptime=health["uptime"], ignition_line=health["ignition_line"], ignition_can=health["ignition_can"],
-                 voltage=health["voltage"], faults=health["faults"], heartbeat_lost=health["heartbeat_lost"], debug=debug)
+                 voltage=health["voltage"], faults=health["faults"], heartbeat_lost=health["heartbeat_lost"], panda_log=debug)
 
 
 def main() -> None:
