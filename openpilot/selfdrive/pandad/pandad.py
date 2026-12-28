@@ -5,12 +5,14 @@ import usb1
 import time
 import signal
 import subprocess
+import threading
 
 from panda import Panda, PandaDFU, PandaProtocolMismatch, McuType, FW_PATH
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.time_helpers import system_time_valid
 
 from openpilot.sunnypilot.selfdrive.pandad.rivian_long_flasher import flash_rivian_long
 
@@ -76,6 +78,16 @@ def check_panda_support(panda_serials: list[str]) -> list[str]:
   return []
 
 
+def log_panda_at_start(health: dict, debug: str, uptime: float) -> None:
+  # the clock is often wrong this early, wait for it so the log can be found by time
+  deadline = time.monotonic() + 300
+  while not system_time_valid() and time.monotonic() < deadline:
+    time.sleep(1)
+  cloudlog.event("panda at start", external_power=HARDWARE.started_by_external_power(), device_uptime=uptime,
+                 panda_uptime=health["uptime"], ignition_line=health["ignition_line"], ignition_can=health["ignition_can"],
+                 voltage=health["voltage"], faults=health["faults"], heartbeat_lost=health["heartbeat_lost"], debug=debug)
+
+
 def main() -> None:
   # signal pandad to close the relay and exit
   def signal_handler(signum, frame):
@@ -97,6 +109,10 @@ def main() -> None:
         if p.is_internal() and health["heartbeat_lost"]:
           Params().put_bool("PandaHeartbeatLost", True, block=True)
           cloudlog.event("heartbeat lost", deviceState=health)
+        if p.is_internal():
+          # what the panda was doing when it booted us, the reset below clears it
+          debug = p.debug_read().decode("ascii", "replace")
+          threading.Thread(target=log_panda_at_start, args=(health, debug, time.monotonic()), daemon=True).start()
   except Exception:
     cloudlog.exception("pandad.uncaught_exception")
 
