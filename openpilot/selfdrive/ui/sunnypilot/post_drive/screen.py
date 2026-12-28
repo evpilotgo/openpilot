@@ -3,6 +3,7 @@
 With enough GPS that is the ribbon along the route, otherwise the skyline of speeds. The comma four has little room, so
 it counts the miles while the drive is drawn and then settles on the result, with the other numbers on a second page.
 """
+import math
 from itertools import pairwise
 
 import numpy as np
@@ -14,7 +15,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.sunnypilot.post_drive.recorder import Drive, Mode
 from openpilot.selfdrive.ui.sunnypilot.post_drive.scenes import COLORS, Ribbon, Skyline, ease, mix
-from openpilot.selfdrive.ui.sunnypilot.post_drive.shapes import disc
+from openpilot.selfdrive.ui.sunnypilot.post_drive.shapes import disc, line
 from openpilot.selfdrive.ui.sunnypilot.ui_state import ONROAD_BRIGHTNESS_TIMER_PAUSED, OnroadTimerStatus
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.ui.lib.application import FONT_SCALE, FontWeight, MouseEvent, MousePos, gui_app
@@ -38,6 +39,11 @@ def text(weight: FontWeight, string: str, x: float, baseline: float, size: int, 
   if alpha > 0:
     rl.draw_text_ex(font, string, rl.Vector2(x - width * align, baseline - size * BASELINE), size, 0, rl.Color(*rgb, round(255 * min(alpha, 1.0))))
   return width
+
+
+def fit(weight: FontWeight, string: str, size: int, width: float) -> int:
+  """The size at which the text is no wider than that"""
+  return min(size, int(size * width / max(measure_text_cached(gui_app.font(weight), string, size).x, 1)))
 
 
 def distance_text(meters: float) -> tuple[str, str]:
@@ -127,6 +133,7 @@ class PostDriveMici(NavWidget):
   SETTLE_TIME = 1.4
   START_DELAY = 0.3  # while it slides in
   SWIPE = 40
+  PEEK_AT, PEEK_TIME, PEEK = DRAW_TIME + 1.8, 0.9, 0.14  # the second page peeks in once, that part of the width
 
   def __init__(self):
     super().__init__()
@@ -135,6 +142,7 @@ class PostDriveMici(NavWidget):
     self._page = 0
     self._page_filter = FirstOrderFilter(0.0, 0.08, 1 / gui_app.target_fps)
     self._press: MousePos | None = None
+    self._touched = False
     self._parked_screen = ParkedScreen()
 
   def show_event(self):
@@ -152,12 +160,14 @@ class PostDriveMici(NavWidget):
     self._start = None
     self._page = 0
     self._page_filter.x = 0.0
+    self._touched = False
     gui_app.push_widget(self)
 
   def _handle_mouse_event(self, mouse_event: MouseEvent) -> None:
     super()._handle_mouse_event(mouse_event)
     if mouse_event.left_pressed:
       self._press = mouse_event.pos
+      self._touched = True
     elif mouse_event.left_released and self._press is not None:
       dx, dy = mouse_event.pos.x - self._press.x, mouse_event.pos.y - self._press.y
       self._press = None
@@ -179,59 +189,88 @@ class PostDriveMici(NavWidget):
     if abs(page - self._page) < 0.002:
       page = self._page_filter.x = float(self._page)
 
+    if not self._touched and 0 < (peek := (t - self.PEEK_AT) / self.PEEK_TIME) < 1:
+      page = self.PEEK * math.sin(math.pi * peek) ** 2
+
     if page < 1:
       self._draw_drive(rect.x - page * rect.width, rect.y, t)
     if page > 0:
-      self._draw_stats(rect.x + (1 - page) * rect.width, rect.y)
+      self._draw_stats(rect.x + (1 - page) * rect.width, rect.y, t)
+    self._draw_page_dots(rect.x + rect.width / 2 - 16, rect.y + 222, page)
+
+  @staticmethod
+  def _draw_page_dots(x: float, y: float, page: float) -> None:
+    """The page that shows is a long one"""
+    x -= 15
     for i in range(2):
-      disc(rect.x + rect.width / 2 - 7 + 14 * i, rect.y + rect.height - 6, 2.5, WHITE, 0.25 + 0.65 * max(0.0, 1 - abs(page - i)))
+      on = max(0.0, 1 - abs(page - i))
+      w = 14 * on
+      line(np.array([[x, y], [x + w + 0.01, y]]), 8, np.array([WHITE]), 0.4 + 0.6 * on)
+      disc(x, y, 4, WHITE, 0.4 + 0.6 * on)
+      disc(x + w, y, 4, WHITE, 0.4 + 0.6 * on)
+      x += w + 16
+
+  @staticmethod
+  def _draw_page_button(x: float, y: float, string: str, forward: bool, t: float, alpha: float) -> None:
+    """Says where the other page is, with an arrow that keeps moving that way. x is the outer edge"""
+    width = measure_text_cached(gui_app.font(FontWeight.MEDIUM), string, 26).x + 46
+    left = x - width if forward else x
+    rl.draw_rectangle_rounded(rl.Rectangle(left, y, width, 32), 1.0, 12, rl.Color(58, 58, 58, round(255 * alpha)))
+    text(FontWeight.MEDIUM, string, left + (14 if forward else 32), y + 24, 26, alpha=alpha)
+    way = 1 if forward else -1
+    tip = (x - 13 if forward else x + 13) + way * 3 * max(0.0, math.sin(t * 4.5))
+    line(np.array([[tip - way * 7, y + 9], [tip, y + 16], [tip - way * 7, y + 23]]), 3, np.array([WHITE, WHITE]), alpha)
 
   def _draw_drive(self, x: float, y: float, t: float) -> None:
     view = self._view
     progress = ease(t / self.DRAW_TIME)
     stats = view.stats(progress)
     miles, unit = distance_text(stats["distance"])
+    settled = min(max((t - self.DRAW_TIME - 0.45) / 0.45, 0.0), 1.0)
 
     if view.skyline is not None:
-      view.skyline.draw(progress, x + 16, x + 520, y + 222, 95, 0.58)
-      if view.main is None:
-        w = text(FontWeight.BOLD, miles, x + 16, y + 66, 74)
-        text(FontWeight.MEDIUM, f"{unit} {view.main_label}", x + 26 + w, y + 66, 36)
-        text(FontWeight.MEDIUM, " ".join(duration_text(stats["duration"])), x + 520, y + 66, 36, GREY, align=1)
-      else:
-        w = text(FontWeight.BOLD, f"{view.share(stats)}%", x + 16, y + 66, 74)
-        text(FontWeight.MEDIUM, view.main_label, x + 28 + w, y + 66, 36)
-        text(FontWeight.MEDIUM, f"{miles} {unit}", x + 520, y + 66, 36, GREY, align=1)
-      return
+      view.skyline.draw(progress, x + 16, x + 520, y + 202, 76, 0.58)
+      value, labels = (miles, (f"{unit} {view.main_label}", " ".join(duration_text(stats["duration"])))) if view.main is None else \
+                      (f"{view.share(stats)}%", (view.main_label, f"{miles} {unit}"))
+      left = x + 28 + text(FontWeight.BOLD, value, x + 16, y + 68, 74)
+      right = text(FontWeight.BOLD, tr("Nice drive!"), x + 520, y + 39, 32, align=1)
+      text(FontWeight.NORMAL, tr("today's trip"), x + 520, y + 68, 26, GREY, align=1)
+      room = x + 520 - right - 12 - left
+      text(FontWeight.MEDIUM, labels[0], left, y + 39, fit(FontWeight.MEDIUM, labels[0], 34, room))
+      text(FontWeight.MEDIUM, labels[1], left, y + 68, 28, GREY)
+    else:
+      settle = ease((t - self.DRAW_TIME + 0.5) / self.SETTLE_TIME)
+      view.ribbon.draw(t, progress, mix((x + 12, y + 80, 512, 124), (x + 254, y + 78, 274, 120), settle), 3)
+      text(FontWeight.BOLD, tr("Nice drive!"), x + 520, y + 42, 38, align=1)
+      text(FontWeight.NORMAL, tr("today's trip"), x + 520, y + 72, 28, GREY, align=1)
 
-    settle = ease((t - self.DRAW_TIME + 0.5) / self.SETTLE_TIME)
-    view.ribbon.draw(t, progress, mix((x + 12, y + 14, 512, 150), (x + 254, y + 40, 274, 160), settle), 3)
-
-    counting = 1 - min(max((t - self.DRAW_TIME) / 0.25, 0.0), 1.0)
-    settled = min(max((t - self.DRAW_TIME - 0.45) / 0.45, 0.0), 1.0)
-    w = text(FontWeight.BOLD, miles, x + 16, y + 214, 74, alpha=counting)
-    text(FontWeight.MEDIUM, unit, x + 26 + w, y + 214, 36, alpha=counting)
+      counting = 1 - min(max((t - self.DRAW_TIME) / 0.25, 0.0), 1.0)
+      w = text(FontWeight.BOLD, miles, x + 16, y + 68, 74, alpha=counting)
+      text(FontWeight.MEDIUM, unit, x + 26 + w, y + 68, 36, alpha=counting)
+      if settled > 0:
+        up = (1 - ease(settled)) * 12
+        total = " ".join(duration_text(stats["duration"]))
+        if view.main is None:
+          text(FontWeight.BOLD, miles, x + 12, y + 92 + up, 96, alpha=settled)
+          text(FontWeight.MEDIUM, f"{unit} {view.main_label}", x + 16, y + 136 + up, 38, alpha=settled)
+        else:
+          text(FontWeight.BOLD, f"{view.share(stats)}%", x + 12, y + 92 + up, 104 if view.share(stats) < 100 else 88, alpha=settled)
+          text(FontWeight.MEDIUM, view.main_label, x + 16, y + 136 + up, 38, alpha=settled)
+          total = f"{miles} {unit}, {total}"
+        text(FontWeight.NORMAL, total, x + 16, y + 186, 32, GREY, alpha=settled)
     if settled > 0:
-      up = (1 - ease(settled)) * 12
-      total = " ".join(duration_text(stats["duration"]))
-      if view.main is None:
-        text(FontWeight.BOLD, miles, x + 12, y + 100 + up, 96, alpha=settled)
-        text(FontWeight.MEDIUM, f"{unit} {view.main_label}", x + 16, y + 146 + up, 38, alpha=settled)
-      else:
-        text(FontWeight.BOLD, f"{view.share(stats)}%", x + 12, y + 100 + up, 104 if view.share(stats) < 100 else 88, alpha=settled)
-        text(FontWeight.MEDIUM, view.main_label, x + 16, y + 146 + up, 38, alpha=settled)
-        total = f"{miles} {unit}, {total}"
-      text(FontWeight.NORMAL, total, x + 16, y + 214, 32, GREY, alpha=settled)
+      self._draw_page_button(x + 524, y + 206, tr("more stats"), True, t, settled)
 
-  def _draw_stats(self, x: float, y: float) -> None:
+  def _draw_stats(self, x: float, y: float, t: float) -> None:
     stats = self._view.drive.at_end
     cells = ((*duration_text(stats["duration"]), tr("drive time")), (str(stats["takeovers"]), "", tr("takeovers")),
              (*distance_text(stats["longest"]), tr("longest stretch")), self._view.last_stat(stats))
     for i, (value, unit, label) in enumerate(cells):
-      cx, cy = x + 16 + 260 * (i % 2), y + 112 * (i // 2)
-      w = text(FontWeight.BOLD, value, cx, cy + 62, 56)
-      text(FontWeight.MEDIUM, unit, cx + w + 8, cy + 62, 32)
-      text(FontWeight.NORMAL, label, cx, cy + 96, 30, GREY)
+      cx, cy = x + 16 + 260 * (i % 2), y + 100 * (i // 2)
+      w = text(FontWeight.BOLD, value, cx, cy + 53, 54)
+      text(FontWeight.MEDIUM, unit, cx + w + 8, cy + 53, 32)
+      text(FontWeight.NORMAL, label, cx, cy + 85, 30, GREY)
+    self._draw_page_button(x + 12, y + 206, tr("back"), False, t, 1.0)
 
 
 class PostDriveBig(Widget):
@@ -286,33 +325,37 @@ class PostDriveBig(Widget):
     if self._view.ribbon is not None:
       self._view.ribbon.draw(t, progress, (80, 330, 1700, 510), 8)
       self._draw_headline(stats, beside=False)
+      text(FontWeight.BOLD, tr("Nice drive!"), 800, 152, 92)
+      text(FontWeight.NORMAL, tr("Today's trip"), 804, 222, 52, GREY)
       self._draw_legend(vertical=True)
       self._draw_stats(stats, y=952, x0=self.MARGIN, x1=2160 - self.MARGIN)
       self._done.render(rl.Rectangle(2160 - self.MARGIN - 260, 56, 260, 112))
     else:
-      spots = self._view.skyline.draw(progress, self.MARGIN, 2160 - self.MARGIN, 892, 420, 1.9)
+      spots = self._view.skyline.draw(progress, self.MARGIN, 2160 - self.MARGIN, 892, 325, 1.9)
       if len(spots) <= MAX_LABELS and all(b[0] - a[0] > 230 for a, b in pairwise(spots)):
         for x, y in spots:
-          rl.draw_line_ex(rl.Vector2(x, 332), rl.Vector2(x, y), 4, rl.WHITE)
-          text(FontWeight.MEDIUM, tr("Takeover"), min(max(x, 160), 2000), 318, 40, align=0.5)
-      self._draw_headline(stats, beside=True)
+          rl.draw_line_ex(rl.Vector2(x, 420), rl.Vector2(x, y), 4, rl.WHITE)
+          text(FontWeight.MEDIUM, tr("Takeover"), min(max(x, 160), 2000), 406, 40, align=0.5)
+      self._draw_headline(stats, beside=True, down=88)
+      w = text(FontWeight.BOLD, tr("Nice drive!"), self.MARGIN, 92, 72)
+      text(FontWeight.NORMAL, tr("Today's trip"), self.MARGIN + w + 32, 92, 52, GREY)
       self._draw_legend(vertical=False)
-      self._draw_stats(stats, y=150, x0=1070, x1=2160 - self.MARGIN)
+      self._draw_stats(stats, y=236, x0=1070, x1=2160 - self.MARGIN)
       self._done.render(rl.Rectangle(2160 - self.MARGIN - 260, 940, 260, 112))
 
-  def _draw_headline(self, stats: dict[str, float], beside: bool) -> None:
+  def _draw_headline(self, stats: dict[str, float], beside: bool, down: int = 0) -> None:
     view = self._view
     total, unit = distance_text(stats["distance"])
     if view.main is None:
-      w = text(FontWeight.BOLD, total, 52, 236, 236)
+      w = text(FontWeight.BOLD, total, 52, 236 + down, 236)
       lines = [f"{unit} {view.main_label}"]
     else:
-      w = text(FontWeight.BOLD, f"{view.share(stats)}%", 52, 236, 236)
+      w = text(FontWeight.BOLD, f"{view.share(stats)}%", 52, 236 + down, 236)
       part = tr("{} of {}").format(distance_text(stats[view.main.name.lower()])[0], f"{total} {unit}")
       lines = [view.main_label, part] if beside else [f"{view.main_label}, {part}"]
     for i, string in enumerate(lines):
       if beside:
-        text(FontWeight.MEDIUM, string, 52 + w + 36, 236 - 65 * (len(lines) - 1 - i), 52)
+        text(FontWeight.MEDIUM, string, 52 + w + 36, 236 + down - 65 * (len(lines) - 1 - i), 52)
       else:
         text(FontWeight.MEDIUM, string, self.MARGIN, 318, 52)
 
