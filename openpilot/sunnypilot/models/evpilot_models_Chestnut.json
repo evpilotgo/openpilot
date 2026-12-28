@@ -29,6 +29,36 @@
           }
         }
       ]
+    },
+    {
+      "short_name": "LRVFN",
+      "display_name": "rvfn by Lukas, Rivian (December 28, 2026)",
+      "is_20hz": true,
+      "is_big": true,
+      "ref": "local-0f0f86fb42b0978d05b8202661077ebbd440cb21f26ade370d74d0714a3b47ea",
+      "environment": "development",
+      "runner": "tinygrad",
+      "index": 1001,
+      "minimum_selector_version": "21",
+      "generation": "12",
+      "build_time": "",
+      "overrides": {
+        "folder": "EVPilot Models",
+        "lat": ".0",
+        "long": ".3"
+      },
+      "models": [
+        {
+          "type": "chunked",
+          "artifact": {
+            "file_name": "driving_local_rvfn_0f0f86fb_tinygrad.pkl",
+            "download_uri": {
+              "url": "https://github.com/evpilotgo/models/releases/download/rvfn/driving_local_rvfn_0f0f86fb_tinygrad.pkl",
+              "sha256": "0f0f86fb42b0978d05b8202661077ebbd440cb21f26ade370d74d0714a3b47ea"
+            }
+          }
+        }
+      ]
     }
   ]
 }
