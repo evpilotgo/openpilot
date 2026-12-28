@@ -184,6 +184,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"GreenLightAlert", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"HasAcceptedTermsSP", {PERSISTENT, STRING, "0"}},
     {"HideVEgoUI", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"EVPilotModelTerms", {PERSISTENT, JSON}},  // EVPilot: models whose terms were accepted on this comma. No BACKUP, so a restore can't accept them
     {"EvieMode", {PERSISTENT | BACKUP, INT, "0"}},  // EVPilot: eyes instead of the road view on the comma four. 0 off, 1 while RiView is watching, 2 always
     {"EvieStyle", {PERSISTENT | BACKUP, INT, "0"}},  // 0 round, 1 bright, 2 dots
     {"EvieSpeedPills", {PERSISTENT | BACKUP, BOOL, "0"}},

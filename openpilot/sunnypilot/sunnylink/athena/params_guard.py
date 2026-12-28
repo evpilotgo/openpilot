@@ -14,6 +14,7 @@ BLOCKED_PARAMS = {
   "DoReboot",  # manager exits at once, even onroad
   "DoShutdown",
   "DoUninstall",
+  "EVPilotModelTerms",  # accepted on the comma's own screen only
   "GithubUsername",  # Could grant SSH access
   "GithubSshKeys",   # Direct SSH key injection
   "HasAcceptedTerms",

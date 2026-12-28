@@ -9,9 +9,10 @@ import time
 import raylib_nb as rl
 
 from openpilot.cereal import custom
-from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, BigDialog
+from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationCircleButton, BigConfirmationDialog, BigDialog, SettingDescriptionDialog
+from openpilot.sunnypilot.models import evpilot_terms
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_selected_bundle
-from openpilot.selfdrive.ui.mici.widgets.button import BigButton
+from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigCircleButton
 from openpilot.selfdrive.ui.ui_state import ui_state, device
 from openpilot.selfdrive.ui.sunnypilot.model_info import (active_source, big_model_state, bundles_for_source, carrying_model,
                                                            default_model_name, model_cache_size_mb, model_info, queued_name,
@@ -69,6 +70,17 @@ class CurrentModelInfo(Widget):
 
     self.info_text.set_position(self._rect.x + 20, self._rect.y + 161 - 25)
     self.info_text.render()
+
+class ModelTermsDialog(SettingDescriptionDialog):
+  """EVPilot: the model's terms, then accept or decline. Swiping it away declines."""
+  def __init__(self, on_accept):
+    super().__init__(tr("before you\nuse this model"), evpilot_terms.TERMS)
+    accept_btn = BigConfirmationCircleButton(tr("accept\nterms"), gui_app.texture("icons_mici/setup/driver_monitoring/dm_check.png", 64, 64),
+                                             lambda: self.dismiss(on_accept))
+    decline_btn = BigCircleButton(gui_app.texture("icons_mici/setup/cancel.png", 64, 64), red=True)
+    decline_btn.set_click_callback(lambda: self.dismiss())
+    self._scroller.add_widgets([accept_btn, decline_btn])
+
 
 class ModelsLayoutMici(NavScroller):
   def __init__(self):
@@ -166,6 +178,16 @@ class ModelsLayoutMici(NavScroller):
     self._scroller.scroll_panel.set_offset(0.0)
 
   def _select_model(self, bundle):
+    if evpilot_terms.needs_acceptance(ui_state.params, bundle.ref):
+      gui_app.push_widget(ModelTermsDialog(lambda: self._accept_terms(bundle)))
+    else:
+      self._request_model(bundle)
+
+  def _accept_terms(self, bundle):
+    evpilot_terms.accept(ui_state.params, bundle.ref)
+    self._request_model(bundle)
+
+  def _request_model(self, bundle):
     ui_state.params.put("ModelManager_DownloadRef", bundle.ref)
     self._pop_to_main()
 

@@ -20,6 +20,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.hardware.hw import Paths
 
 from openpilot.cereal import messaging, custom
+from openpilot.sunnypilot.models.evpilot_terms import needs_acceptance
 from openpilot.sunnypilot.models.fetcher import ModelFetcher, load_local_bundles
 from openpilot.sunnypilot.models.helpers import (ACTIVE_BUNDLE_KEYS, get_active_bundle, get_selected_bundle,
                                                   resolve_bundle_by_ref, validate_active_bundles, verify_file)
@@ -446,6 +447,10 @@ class ModelManagerSP:
         return
       model_to_download, source = resolved
       self._download_ref = ref_to_download
+      if needs_acceptance(self.params, ref_to_download):  # EVPilot: e.g. requested over sunnylink
+        cloudlog.warning(f"model {ref_to_download} not downloaded: its terms weren't accepted on this comma")
+        self._release_download_ref()
+        continue
       try:
         self.download(model_to_download, Paths.model_root(), source)
       except DownloadCancelled:

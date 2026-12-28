@@ -9,6 +9,7 @@ import time
 import raylib_nb as rl
 
 from openpilot.cereal import custom
+from openpilot.sunnypilot.models import evpilot_terms
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_selected_bundle, resolve_bundle_by_ref
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.ui_state import device, ui_state
@@ -267,7 +268,21 @@ class ModelsLayout(Widget):
         ui_state.params.remove(ACTIVE_BUNDLE_KEYS[self._selection_source])
       return
     if selected_bundle := self._resolve_selected_bundle(selected_ref):
-      ui_state.params.put("ModelManager_DownloadRef", selected_bundle.ref)
+      if evpilot_terms.needs_acceptance(ui_state.params, selected_bundle.ref):
+        self._show_terms(selected_bundle)
+      else:
+        ui_state.params.put("ModelManager_DownloadRef", selected_bundle.ref)
+
+  @staticmethod
+  def _show_terms(bundle):
+    ref = bundle.ref
+
+    def _callback(result):
+      if result == DialogResult.CONFIRM:
+        evpilot_terms.accept(ui_state.params, ref)
+        ui_state.params.put("ModelManager_DownloadRef", ref)
+
+    gui_app.push_widget(ConfirmDialog(evpilot_terms.TERMS, tr("Accept"), tr("Decline"), callback=_callback))
 
   def _resolve_selected_bundle(self, ref):
     source_bundles = {source: bundles_for_source(source) for source in ("qcom", "chestnut")}
