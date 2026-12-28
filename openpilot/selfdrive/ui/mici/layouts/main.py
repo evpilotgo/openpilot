@@ -16,6 +16,8 @@ if gui_app.sunnypilot_ui():
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts.settings import SettingsLayoutSP as SettingsLayout
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home import MiciHomeLayoutSP as MiciHomeLayout
 
+from openpilot.selfdrive.ui.sunnypilot.post_drive.screen import PostDriveMici
+
 ONROAD_DELAY = 2.5  # seconds
 GREET_IGNITION_OFF_TIME = 60 * 60  # greet again when the car turns on after being off this long
 
@@ -38,6 +40,7 @@ class MiciMainLayout(Scroller):
     self._settings_layout = SettingsLayout()
     self._car_onroad_layout = AugmentedRoadView(bookmark_callback=self._on_bookmark_clicked)
     self._body_onroad_layout = BodyLayout()
+    self._post_drive = PostDriveMici()
 
     # Initialize widget rects
     for widget in (self._home_layout, self._alerts_layout, self._settings_layout,
@@ -115,6 +118,10 @@ class MiciMainLayout(Scroller):
       else:
         self._onroad_time_delay = None
         self._scroll_to(self._home_layout)
+        # not over settings or anything else that is open
+        drive = ui_state.drive_recorder.take()
+        if drive is not None and gui_app.get_active_widget() is self:
+          self._post_drive.show(drive)
 
     # FIXME: these two pops can interrupt user interacting in the settings
     if self._onroad_time_delay is not None and rl.get_time() - self._onroad_time_delay >= ONROAD_DELAY:
