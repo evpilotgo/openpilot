@@ -255,11 +255,11 @@ class PostDriveMici(NavWidget):
     if page < 1:
       self._draw_drive(rect.x - page * rect.width, rect.y, t)
     if 0 < page < 2:
-      self._draw_stats(rect.x + (1 - page) * rect.width, rect.y, t)
+      self._draw_stats(rect.x + (1 - page) * rect.width, rect.y)
     if page > 1 and self._week is not None:
       if self._week_since is None:
         self._week_since = now
-      self._draw_week(self._week, rect.x + (2 - page) * rect.width, rect.y, now - self._week_since, t)
+      self._draw_week(self._week, rect.x + (2 - page) * rect.width, rect.y, now - self._week_since)
     self._draw_page_dots(rect.x + rect.width / 2 - 16, rect.y + 222, page, self._pages)
 
   @staticmethod
@@ -275,15 +275,14 @@ class PostDriveMici(NavWidget):
       x += w + 16
 
   @staticmethod
-  def _draw_page_button(x: float, y: float, string: str, forward: bool, t: float, alpha: float) -> None:
-    """Says where the other page is, with an arrow that keeps moving that way. x is the outer edge"""
+  def _draw_more_button(x: float, y: float, t: float, alpha: float) -> None:
+    """Says that there is more to the right, with an arrow that keeps moving that way. x is the right edge"""
+    string = tr("more stats")
     width = measure_text_cached(gui_app.font(FontWeight.MEDIUM), string, 26).x + 46
-    left = x - width if forward else x
-    rl.draw_rectangle_rounded(rl.Rectangle(left, y, width, 32), 1.0, 12, rl.Color(58, 58, 58, round(255 * alpha)))
-    text(FontWeight.MEDIUM, string, left + (14 if forward else 32), y + 24, 26, alpha=alpha)
-    way = 1 if forward else -1
-    tip = (x - 13 if forward else x + 13) + way * 3 * max(0.0, math.sin(t * 4.5))
-    line(np.array([[tip - way * 7, y + 9], [tip, y + 16], [tip - way * 7, y + 23]]), 3, np.array([WHITE, WHITE]), alpha)
+    rl.draw_rectangle_rounded(rl.Rectangle(x - width, y, width, 32), 1.0, 12, rl.Color(58, 58, 58, round(255 * alpha)))
+    text(FontWeight.MEDIUM, string, x - width + 14, y + 24, 26, alpha=alpha)
+    tip = x - 13 + 3 * max(0.0, math.sin(t * 4.5))
+    line(np.array([[tip - 7, y + 9], [tip, y + 16], [tip - 7, y + 23]]), 3, np.array([WHITE, WHITE]), alpha)
 
   def _draw_drive(self, x: float, y: float, t: float) -> None:
     view = self._view
@@ -323,22 +322,19 @@ class PostDriveMici(NavWidget):
           total = f"{miles} {unit}, {total}"
         text(FontWeight.NORMAL, total, x + 16, y + 186, 32, GREY, alpha=settled)
     if settled > 0:
-      self._draw_page_button(x + 524, y + 206, tr("more stats"), True, t, settled)
+      self._draw_more_button(x + 524, y + 206, t, settled)
 
-  def _draw_stats(self, x: float, y: float, t: float) -> None:
+  def _draw_stats(self, x: float, y: float) -> None:
     stats = self._view.drive.at_end
     cells = ((*duration_text(stats["duration"]), tr("drive time")), (str(stats["takeovers"]), "", tr("takeovers")),
              (*distance_text(stats["longest"]), tr("longest stretch")), self._view.last_stat(stats))
     for i, (value, unit, label) in enumerate(cells):
-      cx, cy = x + 16 + 260 * (i % 2), y + 100 * (i // 2)
+      cx, cy = x + 16 + 260 * (i % 2), y + 4 + 104 * (i // 2)
       w = text(FontWeight.BOLD, value, cx, cy + 53, 54)
       text(FontWeight.MEDIUM, unit, cx + w + 8, cy + 53, 32)
       text(FontWeight.NORMAL, label, cx, cy + 85, 30, GREY)
-    self._draw_page_button(x + 12, y + 206, tr("back"), False, t, 1.0)
-    if self._week is not None:
-      self._draw_page_button(x + 524, y + 206, tr("this week"), True, t, 1.0)
 
-  def _draw_week(self, view: WeekView, x: float, y: float, since: float, t: float) -> None:
+  def _draw_week(self, view: WeekView, x: float, y: float, since: float) -> None:
     miles, unit = distance_text(view.week.distance)
     value, labels = (miles, (f"{unit} {mode_label(None)}", " ".join(duration_text(view.week.duration)))) if view.main is None else \
                     (f"{view.share}%", (mode_label(view.main), f"{miles} {unit}"))
@@ -347,8 +343,7 @@ class PostDriveMici(NavWidget):
     text(FontWeight.NORMAL, view.drives, x + 520, y + 68, 26, GREY, align=1)
     text(FontWeight.MEDIUM, labels[0], left, y + 39, fit(FontWeight.MEDIUM, labels[0], 34, x + 520 - right - 12 - left))
     text(FontWeight.MEDIUM, labels[1], left, y + 68, 28, GREY)
-    view.draw_bars(since, x + 9, x + 527, y + 169, 89, 62, 24)
-    self._draw_page_button(x + 12, y + 206, tr("back"), False, t, 1.0)
+    view.draw_bars(since, x + 9, x + 527, y + 178, 98, 62, 24)
 
 
 class PostDriveBig(Widget):
