@@ -16,7 +16,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.sunnypilot.post_drive.history import History, Week
 from openpilot.selfdrive.ui.sunnypilot.post_drive.recorder import Drive, Mode
 from openpilot.selfdrive.ui.sunnypilot.post_drive.scenes import COLORS, Ribbon, Skyline, WeekBars, ease, mix
-from openpilot.selfdrive.ui.sunnypilot.post_drive.shapes import disc, line
+from openpilot.selfdrive.ui.sunnypilot.post_drive.shapes import disc, line, rounded
 from openpilot.selfdrive.ui.sunnypilot.ui_state import ONROAD_BRIGHTNESS_TIMER_PAUSED, OnroadTimerStatus
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.ui.lib.application import FONT_SCALE, FontWeight, MouseEvent, MousePos, gui_app
@@ -81,14 +81,19 @@ class WeekView:
     names = (tr("mon"), tr("tue"), tr("wed"), tr("thu"), tr("fri"), tr("sat"), tr("sun"))
     self.day_names = [names[d.weekday()] for d in week.days]
 
-  def draw_bars(self, t: float, x0: float, x1: float, base: float, height: float, width: float, size: int, label_down: float) -> None:
-    for i, (x, y) in enumerate(self.bars.draw(t, x0, x1, base, height, width)):
-      today = i == len(self.day_names) - 1
-      weight = FontWeight.BOLD if today else FontWeight.NORMAL
-      text(weight, self.day_names[i], x, base + label_down, size, WHITE if today else GREY, align=0.5)
+  def draw_bars(self, t: float, x0: float, x1: float, base: float, height: float, width: float, size: int) -> None:
+    for i, (x, y) in enumerate(self.bars.draw(t, x0, x1, base, height, width, room=size * 1.25)):
+      today = i == self.week.today
+      baseline = base + size * 1.1
+      if today:
+        w = measure_text_cached(gui_app.font(FontWeight.BOLD), self.day_names[i], size).x + size * 0.7
+        rounded(x - w / 2, baseline - size * 0.91, w, size * 1.14, size, size, WHITE, WHITE)
+      text(FontWeight.BOLD if today else FontWeight.MEDIUM, self.day_names[i], x, baseline, size,
+           (0, 0, 0) if today else LIGHT if i < self.week.today else (105, 105, 105), align=0.5)
       if (meters := sum(self.week.by_day[i].values())) > 0:
         value = distance_text(meters)[0]
-        text(FontWeight.MEDIUM, f"{float(value):.0f}" if float(value) >= 10 else value, x, y - size * 0.3, size, LIGHT, alpha=t * 2, align=0.5)
+        value = f"{float(value):.0f}" if float(value) >= 10 else value
+        text(FontWeight.SEMI_BOLD, value, x, y - size * 0.3, fit(FontWeight.SEMI_BOLD, value, size, width - 4), WHITE, alpha=(t - 0.07 * i) * 2.5, align=0.5)
 
 
 def open_week(drive: Drive) -> WeekView | None:
@@ -342,7 +347,7 @@ class PostDriveMici(NavWidget):
     text(FontWeight.NORMAL, view.drives, x + 520, y + 68, 26, GREY, align=1)
     text(FontWeight.MEDIUM, labels[0], left, y + 39, fit(FontWeight.MEDIUM, labels[0], 34, x + 520 - right - 12 - left))
     text(FontWeight.MEDIUM, labels[1], left, y + 68, 28, GREY)
-    view.draw_bars(since, x + 8, x + 528, y + 174, 68, 44, 24, 24)
+    view.draw_bars(since, x + 9, x + 527, y + 169, 89, 62, 24)
     self._draw_page_button(x + 12, y + 206, tr("back"), False, t, 1.0)
 
 
@@ -453,7 +458,7 @@ class PostDriveBig(Widget):
     cells = [(*duration_text(week.duration), tr("Drive time")), (str(week.takeovers), "", tr("Takeovers")),
              (*distance_text(week.longest), tr("Longest stretch"))]
     self._draw_cells(cells, cells, 236, 1130, 2160 - self.MARGIN)
-    view.draw_bars(since, self.MARGIN, 2160 - self.MARGIN, 840, 380, 150, 42, 56)
+    view.draw_bars(since, self.MARGIN - 24, 2160 - self.MARGIN + 24, 850, 440, 244, 48)
     self._draw_legend(view.modes, vertical=False, speed=False)
     self._draw_buttons(940)
 

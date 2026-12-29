@@ -71,6 +71,32 @@ def disc(x: float, y: float, r: float, rgb, alpha: float = 1.0) -> None:
   quads(inner[:-1], inner[1:], outer[1:], outer[:-1], np.full(n, full), np.full(n, clear))
 
 
+def rounded(x: float, y: float, w: float, h: float, r_top: float, r_bottom: float, rgb_top, rgb_bottom) -> None:
+  """A rectangle with round corners that goes from one color at the top to another at the bottom"""
+  if w <= 0 or h <= 0:
+    return
+  r_top, r_bottom = min(r_top, w / 2, h), min(r_bottom, w / 2, h)
+  scale = min(1.0, h / max(r_top + r_bottom, 1e-6))
+  r_top, r_bottom = r_top * scale, r_bottom * scale
+  turn = np.linspace(0, math.pi / 2, 7)
+  corners = ((x + w - r_top, y + r_top, r_top, -math.pi / 2), (x + w - r_bottom, y + h - r_bottom, r_bottom, 0.0),
+             (x + r_bottom, y + h - r_bottom, r_bottom, math.pi / 2), (x + r_top, y + r_top, r_top, math.pi))
+  way = np.concatenate([np.column_stack((np.cos(turn + a), np.sin(turn + a))) for *_, a in corners])
+  edge = np.concatenate([np.tile((cx, cy), (len(turn), 1)) + r * way[i * len(turn):(i + 1) * len(turn)] for i, (cx, cy, r, _) in enumerate(corners)])
+  ring, way = np.concatenate((edge, edge[:1])), np.concatenate((way, way[:1]))
+
+  def colors(points, alpha):
+    f = np.clip((points[:, 1:] - y) / h, 0.0, 1.0)
+    return pack(np.rint(np.asarray(rgb_top) * (1 - f) + np.asarray(rgb_bottom) * f), alpha)
+
+  inner, outer = ring - way * 0.5, ring + way * 0.5
+  fan = np.concatenate(([[x + w / 2, y + h / 2]], inner))
+  triangles(fan, colors(fan, 1.0), rl.cpu.TRIANGLE_FAN)
+  full, clear = colors(inner, 1.0), colors(outer, 0.0)
+  strip = np.stack((inner, outer), axis=1).reshape(-1, 2)
+  triangles(strip, np.stack((full, clear), axis=1).reshape(-1), rl.cpu.TRIANGLE_STRIP)
+
+
 def polygon(points: np.ndarray, rgb) -> None:
   """A convex polygon"""
   triangles(points, np.full(len(points), pack(rgb)), rl.cpu.TRIANGLE_FAN)
