@@ -250,7 +250,7 @@ class PostDriveMici(NavWidget):
                       (f"{view.share(stats)}%", (view.main_label, f"{miles} {unit}"))
       left = x + 28 + text(FontWeight.BOLD, value, x + 16, y + 68, 74)
       right = text(FontWeight.BOLD, tr("Nice drive!"), x + 520, y + 39, 32, align=1)
-      text(FontWeight.NORMAL, tr("today's trip"), x + 520, y + 68, 26, GREY, align=1)
+      text(FontWeight.NORMAL, tr("this trip"), x + 520, y + 68, 26, GREY, align=1)
       room = x + 520 - right - 12 - left
       text(FontWeight.MEDIUM, labels[0], left, y + 39, fit(FontWeight.MEDIUM, labels[0], 34, room))
       text(FontWeight.MEDIUM, labels[1], left, y + 68, 28, GREY)
@@ -258,7 +258,7 @@ class PostDriveMici(NavWidget):
       settle = ease((t - self.DRAW_TIME + 0.5) / self.SETTLE_TIME)
       view.ribbon.draw(t, progress, mix((x + 12, y + 80, 512, 124), (x + 254, y + 78, 274, 120), settle), 3)
       text(FontWeight.BOLD, tr("Nice drive!"), x + 520, y + 42, 38, align=1)
-      text(FontWeight.NORMAL, tr("today's trip"), x + 520, y + 72, 28, GREY, align=1)
+      text(FontWeight.NORMAL, tr("this trip"), x + 520, y + 72, 28, GREY, align=1)
 
       counting = 1 - min(max((t - self.DRAW_TIME) / 0.25, 0.0), 1.0)
       w = text(FontWeight.BOLD, miles, x + 16, y + 68, 74, alpha=counting)
@@ -386,7 +386,7 @@ class PostDriveBig(Widget):
       view.ribbon.draw(t, progress, (80, 330, 1700, 490), 8)
       self._draw_headline(stats, beside=False)
       text(FontWeight.BOLD, tr("Nice drive!"), 800, 152, 92)
-      text(FontWeight.NORMAL, tr("Today's trip"), 804, 222, 52, GREY)
+      text(FontWeight.NORMAL, tr("This trip"), 804, 222, 52, GREY)
       self._draw_legend(view.modes, vertical=True)
       self._draw_stats(stats, y=922, x0=self.MARGIN, x1=2160 - self.MARGIN)
     else:
@@ -397,7 +397,7 @@ class PostDriveBig(Widget):
           text(FontWeight.MEDIUM, tr("Takeover"), min(max(x, 160), 2000), 406, 40, align=0.5)
       self._draw_headline(stats, beside=True, down=88)
       w = text(FontWeight.BOLD, tr("Nice drive!"), self.MARGIN, 92, 72)
-      text(FontWeight.NORMAL, tr("Today's trip"), self.MARGIN + w + 32, 92, 52, GREY)
+      text(FontWeight.NORMAL, tr("This trip"), self.MARGIN + w + 32, 92, 52, GREY)
       self._draw_legend(view.modes, vertical=False)
       self._draw_stats(stats, y=236, x0=1070, x1=2160 - self.MARGIN)
 
