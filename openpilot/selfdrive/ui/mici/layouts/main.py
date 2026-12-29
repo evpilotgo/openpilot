@@ -122,7 +122,7 @@ class MiciMainLayout(Scroller):
     # after shifting to Park, but not over settings or anything else that is open
     drive = ui_state.drive_recorder.take()
     if drive is not None:
-      self._post_drive.show(drive, open_screen=gui_app.get_active_widget() is self)
+      self._post_drive.show(drive, open_screen=ui_state.post_drive_screen and gui_app.get_active_widget() is self)
 
     # FIXME: these two pops can interrupt user interacting in the settings
     if self._onroad_time_delay is not None and rl.get_time() - self._onroad_time_delay >= ONROAD_DELAY:

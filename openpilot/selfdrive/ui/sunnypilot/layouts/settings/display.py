@@ -61,6 +61,11 @@ class DisplayLayout(Widget):
                                     f"{value} s" if value < 60 else f"{int(value/60)} m"),
       inline=True
     )
+    self._post_drive_toggle = toggle_item_sp(
+      param="PostDriveScreen",
+      title=lambda: tr("Post-Drive Screen"),
+      description=lambda: tr("Show your route and how much openpilot drove after you shift to Park."),
+    )
     self._screensaver_toggle = toggle_item_sp(
       param="ScreenSaverEnabled",
       title=lambda: tr("Screen Saver"),
@@ -79,6 +84,7 @@ class DisplayLayout(Widget):
       self._onroad_brightness,
       self._onroad_brightness_timer,
       self._interactivity_timeout,
+      self._post_drive_toggle,
       self._screensaver_toggle,
       self._screensaver_timeout,
     ]
