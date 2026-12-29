@@ -188,6 +188,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"EvieStyle", {PERSISTENT | BACKUP, INT, "0"}},  // 0 round, 1 bright, 2 dots
     {"EvieSpeedPills", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"AlwaysShowSetSpeed", {PERSISTENT | BACKUP, BOOL, "0"}},  // EVPilot: comma four keeps a compact set speed on screen
+    {"PostDriveScreen", {PERSISTENT | BACKUP, BOOL, "1"}},  // EVPilot: the drive's stats and route after shifting to Park
     {"IntelligentCruiseButtonManagement", {PERSISTENT | BACKUP , BOOL}},
     {"InteractivityTimeout", {PERSISTENT | BACKUP, INT, "0"}},
     {"IsDevelopmentBranch", {CLEAR_ON_MANAGER_START, BOOL}},
