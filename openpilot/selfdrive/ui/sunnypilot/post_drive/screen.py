@@ -260,7 +260,7 @@ class PostDriveMici(NavWidget):
       if self._week_since is None:
         self._week_since = now
       self._draw_week(self._week, rect.x + (2 - page) * rect.width, rect.y, now - self._week_since)
-    self._draw_page_dots(rect.x + rect.width / 2 - 16, rect.y + 222, page, self._pages)
+    self._draw_page_dots(rect.x + rect.width / 2, rect.y + 224, page, self._pages)
 
   @staticmethod
   def _draw_page_dots(x: float, y: float, page: float, pages: int) -> None:
@@ -274,16 +274,6 @@ class PostDriveMici(NavWidget):
       disc(x + w, y, 4, WHITE, 0.4 + 0.6 * on)
       x += w + 16
 
-  @staticmethod
-  def _draw_more_button(x: float, y: float, t: float, alpha: float) -> None:
-    """Says that there is more to the right, with an arrow that keeps moving that way. x is the right edge"""
-    string = tr("more stats")
-    width = measure_text_cached(gui_app.font(FontWeight.MEDIUM), string, 26).x + 46
-    rl.draw_rectangle_rounded(rl.Rectangle(x - width, y, width, 32), 1.0, 12, rl.Color(58, 58, 58, round(255 * alpha)))
-    text(FontWeight.MEDIUM, string, x - width + 14, y + 24, 26, alpha=alpha)
-    tip = x - 13 + 3 * max(0.0, math.sin(t * 4.5))
-    line(np.array([[tip - 7, y + 9], [tip, y + 16], [tip - 7, y + 23]]), 3, np.array([WHITE, WHITE]), alpha)
-
   def _draw_drive(self, x: float, y: float, t: float) -> None:
     view = self._view
     progress = ease(t / self.DRAW_TIME)
@@ -292,7 +282,7 @@ class PostDriveMici(NavWidget):
     settled = min(max((t - self.DRAW_TIME - 0.45) / 0.45, 0.0), 1.0)
 
     if view.skyline is not None:
-      view.skyline.draw(progress, x + 16, x + 520, y + 202, 76, 0.58)
+      view.skyline.draw(progress, x + 16, x + 520, y + 208, 82, 0.58)
       value, labels = (miles, (f"{unit} {view.main_label}", " ".join(duration_text(stats["duration"])))) if view.main is None else \
                       (f"{view.share(stats)}%", (view.main_label, f"{miles} {unit}"))
       left = x + 28 + text(FontWeight.BOLD, value, x + 16, y + 68, 74)
@@ -320,9 +310,7 @@ class PostDriveMici(NavWidget):
           text(FontWeight.BOLD, f"{view.share(stats)}%", x + 12, y + 92 + up, 104 if view.share(stats) < 100 else 88, alpha=settled)
           text(FontWeight.MEDIUM, view.main_label, x + 16, y + 136 + up, 38, alpha=settled)
           total = f"{miles} {unit}, {total}"
-        text(FontWeight.NORMAL, total, x + 16, y + 186, 32, GREY, alpha=settled)
-    if settled > 0:
-      self._draw_more_button(x + 524, y + 206, t, settled)
+        text(FontWeight.NORMAL, total, x + 16, y + 190, 32, GREY, alpha=settled)
 
   def _draw_stats(self, x: float, y: float) -> None:
     stats = self._view.drive.at_end
