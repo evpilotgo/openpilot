@@ -3,7 +3,6 @@
 With enough GPS that is the ribbon along the route, otherwise the skyline of speeds. The comma four has little room, so
 it counts the miles while the drive is drawn and then settles on the result, with the other numbers on a second page.
 """
-import math
 from itertools import pairwise
 
 import numpy as np
@@ -11,19 +10,18 @@ import raylib_nb as rl
 
 from openpilot.cereal import log
 from openpilot.common.constants import CV
-from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.sunnypilot.post_drive.history import History, Week
+from openpilot.selfdrive.ui.sunnypilot.post_drive.pager import HOLD, Pager
 from openpilot.selfdrive.ui.sunnypilot.post_drive.recorder import Drive, Mode
 from openpilot.selfdrive.ui.sunnypilot.post_drive.scenes import COLORS, Ribbon, Skyline, WeekBars, ease, mix
-from openpilot.selfdrive.ui.sunnypilot.post_drive.shapes import disc, line, rounded
+from openpilot.selfdrive.ui.sunnypilot.post_drive.shapes import disc, rounded
 from openpilot.selfdrive.ui.sunnypilot.ui_state import ONROAD_BRIGHTNESS_TIMER_PAUSED, OnroadTimerStatus
 from openpilot.selfdrive.ui.ui_state import device, ui_state
-from openpilot.system.ui.lib.application import FONT_SCALE, FontWeight, MouseEvent, MousePos, gui_app
+from openpilot.system.ui.lib.application import FONT_SCALE, FontWeight, MouseEvent, gui_app
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
-from openpilot.system.ui.widgets.button import Button, ButtonStyle
 from openpilot.system.ui.widgets.nav_widget import NavWidget
 
 GREY = (180, 180, 180)
@@ -176,20 +174,14 @@ class PostDriveMici(NavWidget):
   DRAW_TIME = 3.6
   SETTLE_TIME = 1.4
   START_DELAY = 0.3  # while it slides in
-  SWIPE = 40
-  BACK_WIDTH = 180  # a tap there goes back
-  PEEK_AT, PEEK_TIME, PEEK = DRAW_TIME + 1.8, 0.9, 0.14  # the second page peeks in once, that part of the width
 
   def __init__(self):
     super().__init__()
     self._view: DriveView | None = None
     self._start: float | None = None
-    self._page = 0
-    self._page_filter = FirstOrderFilter(0.0, 0.08, 1 / gui_app.target_fps)
-    self._press: MousePos | None = None
-    self._touched = False
+    self._pager = Pager(gui_app.target_fps, gui_app.width)
     self._week: WeekView | None = None
-    self._week_since: float | None = None  # when it first came up
+    self._week_since: float | None = None  # while it shows
     self._parked_screen = ParkedScreen()
 
   def show_event(self):
@@ -211,30 +203,15 @@ class PostDriveMici(NavWidget):
     if self._view is None:
       return
     self._start = None
-    self._page = 0
-    self._page_filter.x = 0.0
-    self._touched = False
+    self._pager.reset(2 if week is None else 3, self.START_DELAY + self.DRAW_TIME + self.SETTLE_TIME + HOLD)
     gui_app.push_widget(self)
 
   def _handle_mouse_event(self, mouse_event: MouseEvent) -> None:
     super()._handle_mouse_event(mouse_event)
     if mouse_event.left_pressed:
-      self._press = mouse_event.pos
-      self._touched = True
-    elif mouse_event.left_released and self._press is not None:
-      dx, dy = mouse_event.pos.x - self._press.x, mouse_event.pos.y - self._press.y
-      self._press = None
-      if abs(dx) > self.SWIPE and abs(dx) > abs(dy):
-        self._page = min(max(self._page + (1 if dx < 0 else -1), 0), self._pages - 1)
-      elif abs(dx) < 15 and abs(dy) < 15:
-        if self._page > 0 and mouse_event.pos.x < self._rect.x + self.BACK_WIDTH:
-          self._page -= 1
-        else:
-          self._page = (self._page + 1) % self._pages
-
-  @property
-  def _pages(self) -> int:
-    return 2 if self._week is None else 3
+      self._pager.press(mouse_event.pos.x, mouse_event.pos.y)
+    elif mouse_event.left_released:
+      self._pager.release(mouse_event.pos.x, mouse_event.pos.y)
 
   def _render(self, rect: rl.Rectangle) -> None:
     if self._view is None:
@@ -245,34 +222,20 @@ class PostDriveMici(NavWidget):
     if self._start is None:
       self._start = now + self.START_DELAY
     t = max(now - self._start, 0.0)
-    page = self._page_filter.update(self._page)
-    if abs(page - self._page) < 0.002:
-      page = self._page_filter.x = float(self._page)
-
-    if not self._touched and 0 < (peek := (t - self.PEEK_AT) / self.PEEK_TIME) < 1:
-      page = self.PEEK * math.sin(math.pi * peek) ** 2
-
-    if page < 1:
-      self._draw_drive(rect.x - page * rect.width, rect.y, t)
-    if 0 < page < 2:
-      self._draw_stats(rect.x + (1 - page) * rect.width, rect.y)
-    if page > 1 and self._week is not None:
-      if self._week_since is None:
-        self._week_since = now
-      self._draw_week(self._week, rect.x + (2 - page) * rect.width, rect.y, now - self._week_since)
-    self._draw_page_dots(rect.x + rect.width / 2, rect.y + 224, page, self._pages)
-
-  @staticmethod
-  def _draw_page_dots(x: float, y: float, page: float, pages: int) -> None:
-    """The page that shows is a long one"""
-    x -= 15 + 8 * (pages - 2)
-    for i in range(pages):
-      on = max(0.0, 1 - abs(page - i))
-      w = 14 * on
-      line(np.array([[x, y], [x + w + 0.01, y]]), 8, np.array([WHITE]), 0.4 + 0.6 * on)
-      disc(x, y, 4, WHITE, 0.4 + 0.6 * on)
-      disc(x + w, y, 4, WHITE, 0.4 + 0.6 * on)
-      x += w + 16
+    pages = self._pager.update(now)
+    for page, right in pages:
+      x = rect.x + right * rect.width
+      if page == 0:
+        self._draw_drive(x, rect.y, t)
+      elif page == 1:
+        self._draw_stats(x, rect.y)
+      elif self._week is not None:
+        if self._week_since is None:
+          self._week_since = now
+        self._draw_week(self._week, x, rect.y, now - self._week_since)
+    if all(page != 2 for page, _ in pages):
+      self._week_since = None
+    self._pager.draw_dots(rect.x + rect.width / 2, rect.y + 224, 4)
 
   def _draw_drive(self, x: float, y: float, t: float) -> None:
     view = self._view
@@ -336,16 +299,16 @@ class PostDriveMici(NavWidget):
 
 class PostDriveBig(Widget):
   DRAW_TIME = 5.0
+  SWIPE_DOWN = 160  # closes it, as on the comma four
   MARGIN = 60
 
   def __init__(self):
     super().__init__()
     self._view: DriveView | None = None
     self._start: float | None = None
-    self._done = Button(tr("Done"), self._close, font_size=48, button_style=ButtonStyle.NORMAL)
+    self._pager = Pager(gui_app.target_fps, gui_app.width)
     self._week: WeekView | None = None
     self._week_since: float | None = None  # while it shows
-    self._week_button = Button(tr("This week"), self._toggle_week, font_size=48, button_style=ButtonStyle.NORMAL)
     device.add_interactive_timeout_callback(self._on_interactive_timeout)
     self._parked_screen = ParkedScreen()
 
@@ -369,21 +332,21 @@ class PostDriveBig(Widget):
       return
     self._week = week
     self._week_since = None
-    self._week_button.set_text(tr("This week"))
     self._view = open_view(drive, bars=110)
     if self._view is None:
       return
     self._start = None
+    self._pager.reset(1 if week is None else 2, self.DRAW_TIME + HOLD)
     gui_app.push_widget(self)
 
-  def _toggle_week(self) -> None:
-    self._week_since = rl.get_time() if self._week_since is None else None
-    self._week_button.set_text(tr("This week") if self._week_since is None else tr("This drive"))
-
-  def _draw_buttons(self, y: float) -> None:
-    self._done.render(rl.Rectangle(2160 - self.MARGIN - 260, y, 260, 112))
-    if self._week is not None:
-      self._week_button.render(rl.Rectangle(2160 - self.MARGIN - 260 - 24 - 300, y, 300, 112))
+  def _handle_mouse_event(self, mouse_event: MouseEvent) -> None:
+    super()._handle_mouse_event(mouse_event)
+    if mouse_event.left_pressed:
+      self._pager.press(mouse_event.pos.x, mouse_event.pos.y)
+    elif mouse_event.left_released:
+      dx, dy = self._pager.release(mouse_event.pos.x, mouse_event.pos.y)
+      if dy > self.SWIPE_DOWN and dy > abs(dx):
+        self._close()
 
   def _close(self) -> None:
     if gui_app.get_active_widget() is self:
@@ -399,21 +362,35 @@ class PostDriveBig(Widget):
     if self._start is None:
       self._start = now
     t = now - self._start
-    progress = ease(t / self.DRAW_TIME)
-    stats = self._view.stats(progress)
     rl.draw_rectangle_rec(rect, rl.BLACK)
-    if self._week is not None and self._week_since is not None:
-      self._draw_week(self._week, now - self._week_since)
-    elif self._view.ribbon is not None:
-      self._view.ribbon.draw(t, progress, (80, 330, 1700, 510), 8)
+    pages = self._pager.update(now)
+    for page, right in pages:
+      rl.rl_push_matrix()
+      rl.rl_translatef(right * rect.width, 0, 0)
+      if page == 0:
+        self._draw_drive(t)
+      elif self._week is not None:
+        if self._week_since is None:
+          self._week_since = now
+        self._draw_week(self._week, now - self._week_since)
+      rl.rl_pop_matrix()
+    if all(page != 1 for page, _ in pages):
+      self._week_since = None
+    self._pager.draw_dots(rect.width / 2, 1046, 10)
+
+  def _draw_drive(self, t: float) -> None:
+    view = self._view
+    progress = ease(t / self.DRAW_TIME)
+    stats = view.stats(progress)
+    if view.ribbon is not None:
+      view.ribbon.draw(t, progress, (80, 330, 1700, 490), 8)
       self._draw_headline(stats, beside=False)
       text(FontWeight.BOLD, tr("Nice drive!"), 800, 152, 92)
       text(FontWeight.NORMAL, tr("Today's trip"), 804, 222, 52, GREY)
-      self._draw_legend(self._view.modes, vertical=True)
-      self._draw_stats(stats, y=952, x0=self.MARGIN, x1=2160 - self.MARGIN)
-      self._draw_buttons(56)
+      self._draw_legend(view.modes, vertical=True)
+      self._draw_stats(stats, y=922, x0=self.MARGIN, x1=2160 - self.MARGIN)
     else:
-      spots = self._view.skyline.draw(progress, self.MARGIN, 2160 - self.MARGIN, 892, 325, 1.9)
+      spots = view.skyline.draw(progress, self.MARGIN, 2160 - self.MARGIN, 892, 325, 1.9)
       if len(spots) <= MAX_LABELS and all(b[0] - a[0] > 230 for a, b in pairwise(spots)):
         for x, y in spots:
           rl.draw_line_ex(rl.Vector2(x, 420), rl.Vector2(x, y), 4, rl.WHITE)
@@ -421,9 +398,8 @@ class PostDriveBig(Widget):
       self._draw_headline(stats, beside=True, down=88)
       w = text(FontWeight.BOLD, tr("Nice drive!"), self.MARGIN, 92, 72)
       text(FontWeight.NORMAL, tr("Today's trip"), self.MARGIN + w + 32, 92, 52, GREY)
-      self._draw_legend(self._view.modes, vertical=False)
+      self._draw_legend(view.modes, vertical=False)
       self._draw_stats(stats, y=236, x0=1070, x1=2160 - self.MARGIN)
-      self._draw_buttons(940)
 
   def _draw_week(self, view: WeekView, since: float) -> None:
     week = view.week
@@ -443,7 +419,6 @@ class PostDriveBig(Widget):
     self._draw_cells(cells, cells, 236, 1130, 2160 - self.MARGIN)
     view.draw_bars(since, self.MARGIN - 24, 2160 - self.MARGIN + 24, 850, 440, 244, 48)
     self._draw_legend(view.modes, vertical=False, speed=False)
-    self._draw_buttons(940)
 
   def _draw_headline(self, stats: dict[str, float], beside: bool, down: int = 0) -> None:
     view = self._view
@@ -463,7 +438,7 @@ class PostDriveBig(Widget):
 
   def _draw_legend(self, modes: list[Mode], vertical: bool, speed: bool = True) -> None:
     labels = {Mode.ENGAGED: tr("Engaged"), Mode.STEERING: tr("Steering"), Mode.SPEED: tr("Speed"), Mode.YOU: tr("You")}
-    x, y = (1822, 258) if vertical else (self.MARGIN, 1012)
+    x, y = (1822, 100) if vertical else (self.MARGIN, 984)
     for mode in modes:
       disc(x + 13, y - 14, 13, COLORS[mode])
       w = text(FontWeight.NORMAL, labels[mode], x + 40, y, 40, LIGHT)
