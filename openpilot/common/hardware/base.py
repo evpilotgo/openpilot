@@ -69,6 +69,10 @@ class HardwareBase(ABC):
     except Exception:
       return default
 
+  # started by its power supply coming on, not by the power button or a reboot
+  def started_by_external_power(self) -> bool:
+    return False
+
   def reboot(self, reason=None):
     print("REBOOT!")
 
