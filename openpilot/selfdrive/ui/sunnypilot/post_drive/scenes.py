@@ -3,12 +3,11 @@ enough GPS the same speeds as a row of bars that a truck drives past."""
 import math
 
 import numpy as np
-import raylib_nb as rl
 
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.sunnypilot.post_drive.history import Week
 from openpilot.selfdrive.ui.sunnypilot.post_drive.recorder import Drive, Mode
-from openpilot.selfdrive.ui.sunnypilot.post_drive.shapes import disc, line, pack, polygon, quads, segments, triangles
+from openpilot.selfdrive.ui.sunnypilot.post_drive.shapes import disc, line, pack, polygon, quads, rounded, segments, triangles
 
 COLORS = {Mode.YOU: (160, 160, 160), Mode.ENGAGED: (0, 255, 64), Mode.STEERING: (61, 139, 255), Mode.SPEED: (176, 108, 255)}
 COLOR_LIST = np.array([COLORS[m] for m in Mode])
@@ -203,44 +202,36 @@ class Skyline:
 
 
 class WeekBars:
-  """A bar for each day, stacked by who drove"""
+  """A slot for each day that fills up with the miles, by who drove"""
   ORDER = (Mode.ENGAGED, Mode.STEERING, Mode.SPEED, Mode.YOU)  # from the bottom
+  SLOT, SLOT_TODAY, SLOT_AHEAD = (30, 30, 30), (52, 52, 52), (17, 17, 17)
+  DARKEST = 0.38  # at the bottom, as the ribbon
 
   def __init__(self, week: Week):
+    self._today = week.today
     self._parts = np.array([[day[m] for m in self.ORDER] for day in week.by_day])
     self._parts /= max(self._parts.sum(axis=1).max(), 1.0)
 
-  def draw(self, t: float, x0: float, x1: float, base: float, height: float, width: float) -> list[tuple[float, float]]:
-    """t since it came up. Returns the middle and top of each bar"""
+  def draw(self, t: float, x0: float, x1: float, base: float, height: float, width: float, room: float) -> list[tuple[float, float]]:
+    """t since it came up, room is what stays free above the highest bar. Returns the middle and top of each bar"""
     step = (x1 - x0) / len(self._parts)
+    radius, gap = width * 0.17, max(width * 0.03, 1.0)
     tops = []
     for i, parts in enumerate(self._parts):
-      grow = 1 - (1 - min(max((t - 0.07 * i) / 0.6, 0.0), 1.0)) ** 3
-      x = round(x0 + step * i + (step - width) / 2)
+      x = x0 + step * i + (step - width) / 2
+      slot = self.SLOT_TODAY if i == self._today else self.SLOT if i < self._today else self.SLOT_AHEAD
+      rounded(x, base - height, width, height, radius, radius, slot, slot)
+
+      grow = 1 - (1 - min(max((t - 0.07 * i) / 0.7, 0.0), 1.0)) ** 3
+      shown = [(m, part) for m, part in zip(self.ORDER, parts, strict=True) if part > 0]
+      total = parts.sum() * (height - room) * grow
       y = float(base)
-      for m, part in zip(self.ORDER, parts, strict=True):
-        h = part * height * grow
-        self._block(x, y, width, h, COLORS[m])
+      for j, (m, part) in enumerate(shown):
+        h = part * (height - room) * grow
+        last = j == len(shown) - 1
+        shade = [self.DARKEST + (1 - self.DARKEST) * min((base - at) / max(total, 1.0), 1.0) for at in (y - h, y)]
+        color = np.array(COLORS[m])
+        rounded(x, y - h, width, h - gap if j > 0 and h > 5 * gap else h, radius if last else 0, radius if j == 0 else 0, color * shade[0], color * shade[1])
         y -= h
-      if parts.sum() == 0:
-        self._block(x, y, width, 3 * width / 44, (56, 56, 56))
-      self._round_top(x, y, width, min(width * 0.12, base - y))
       tops.append((x + width / 2, y))
     return tops
-
-  @staticmethod
-  def _block(x: float, y: float, w: float, h: float, rgb) -> None:
-    color = pack([rgb])
-    quads(np.array([[x, y - h]]), np.array([[x + w, y - h]]), np.array([[x + w, y]]), np.array([[x, y]]), color, color)
-
-  @staticmethod
-  def _round_top(x: float, y: float, w: float, r: float) -> None:
-    """Takes the corners off with the background"""
-    if r < 1:
-      return
-    turn = np.linspace(0, math.pi / 2, 7)
-    for corner, way in ((x, 1), (x + w, -1)):
-      arc = np.column_stack((corner + way * (r - r * np.cos(turn)), y + r - r * np.sin(turn)))
-      outside = np.array([corner - way, y - 1])
-      triangles(np.concatenate((outside[None], [[corner - way, y + r]], arc, [[corner + way * r, y - 1]])),
-                np.full(len(arc) + 3, pack((0, 0, 0))), rl.cpu.TRIANGLE_FAN)

@@ -42,7 +42,8 @@ def load_zone(name: str) -> tzinfo:
 
 @dataclass
 class Week:
-  days: list[date]  # the last one is today
+  days: list[date]  # Sunday to Saturday
+  today: int  # which of them
   by_day: list[dict[Mode, float]]  # m
   drives: int
   duration: float
@@ -91,13 +92,14 @@ class History:
       json.dump({"zone": zone, "drives": drives}, f)
 
   def week(self) -> Week | None:
-    """The last seven days, today included. None without drives or when the clock isn't set"""
+    """Since Sunday. None without drives or when the clock isn't set"""
     if not system_time_valid():
       return None
     drives, name = self._load()
     zone = load_zone(name)
     today = datetime.fromtimestamp(time.time(), zone).date()  # noqa: TID251
-    days = [today - timedelta(days=DAYS - 1 - i) for i in range(DAYS)]
+    since_sunday = (today.weekday() + 1) % DAYS
+    days = [today + timedelta(days=i - since_sunday) for i in range(DAYS)]
     by_day = [dict.fromkeys(Mode, 0.0) for _ in days]
     recent = [(d, day) for d in drives if (day := datetime.fromtimestamp(d["end"], zone).date()) in days]
     if not recent:
@@ -105,5 +107,5 @@ class History:
     for d, day in recent:
       for m in Mode:
         by_day[days.index(day)][m] += d["m"][m]
-    return Week(days, by_day, len(recent), sum(d["s"] for d, _ in recent), sum(d["takeovers"] for d, _ in recent),
+    return Week(days, since_sunday, by_day, len(recent), sum(d["s"] for d, _ in recent), sum(d["takeovers"] for d, _ in recent),
                 max(d["longest"] for d, _ in recent))

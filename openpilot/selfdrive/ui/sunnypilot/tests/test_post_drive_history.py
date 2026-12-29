@@ -38,14 +38,14 @@ def test_empty(history, clock):
 
 
 def test_adds_up(history, clock):
-  clock.set(2026, 12, 26, 18)
+  clock.set(2026, 12, 27, 18)
   history.save("a", drive(10), AUSTIN)
   clock.set(2026, 12, 28, 18)
   history.save("b", drive(5), AUSTIN)
   history.save("c", drive(3, Mode.YOU), None)
   week = history.week()
-  assert week.days[-1] == date(2026, 12, 28) and len(week.days) == 7
-  assert [round(sum(d.values())) for d in week.by_day] == [0, 0, 0, 0, 10000, 0, 8000]
+  assert (week.days[0], week.days[-1], week.today) == (date(2026, 12, 27), date(2027, 1, 2), 1)
+  assert [round(sum(d.values())) for d in week.by_day] == [10000, 8000, 0, 0, 0, 0, 0]
   assert week.by_mode[Mode.ENGAGED] == 15000 and week.by_mode[Mode.YOU] == 3000
   assert (week.drives, week.duration, week.longest) == (3, 360, 10000)
 
@@ -60,8 +60,19 @@ def test_going_on_after_park_replaces_the_drive(history, clock):
 def test_an_evening_drive_is_on_that_day(history, clock):
   clock.set(2026, 12, 29, 3)  # 9 pm on the 28th in Austin
   history.save("a", drive(5), AUSTIN)
-  assert history.week().days[-1] == date(2026, 12, 28)
-  assert sum(history.week().by_day[-1].values()) == 5000
+  week = history.week()
+  assert week.days[week.today] == date(2026, 12, 28)
+  assert sum(week.by_day[week.today].values()) == 5000
+
+
+def test_starts_over_on_sunday(history, clock):
+  clock.set(2026, 12, 26, 18)  # Saturday
+  history.save("a", drive(10), AUSTIN)
+  assert history.week().today == 6
+  clock.set(2026, 12, 27, 18)
+  history.save("b", drive(5), AUSTIN)
+  week = history.week()
+  assert (week.today, week.drives, week.distance) == (0, 1, 5000)
 
 
 def test_old_drives_go(history, clock):
