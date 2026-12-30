@@ -30,8 +30,10 @@ class Ribbon:
   POINTS = 240
   HEIGHT = 0.15  # of the route's length on screen
   PITCH = 0.5
-  DISTANCE = 1.45  # of the camera, in the same unit
-  SWAY, SWAY_TIME = 0.28, 38.0  # rad, s
+  DISTANCE = 2.0  # of the camera, in the same unit
+  DRIFT = 0.045  # rad/s while it's being drawn
+  TURN_TIME = 8.0  # s for a full turn, afterwards
+  TURN_START = 1.2  # s to get up to that speed
   RISE = 0.06  # part of the route that is still rising behind the truck
 
   def __init__(self, drive: Drive):
@@ -59,17 +61,27 @@ class Ribbon:
     xy -= (xy.max(axis=0) + xy.min(axis=0)) / 2
     self._xy = xy / max(np.ptp(xy, axis=0).max(), 1e-6)
 
-    ground = np.zeros(len(at))
-    views = [self._view(np.concatenate((self._xy, self._xy)), np.concatenate((ground, self._height * self.HEIGHT)), yaw)
-             for yaw in np.linspace(-self.SWAY, self.SWAY, 7)]
-    seen = np.concatenate(views)
+    # sized for how it lies while it's drawn, and it keeps that size: turned, it may reach past its place
+    both, height = np.concatenate((self._xy, self._xy)), np.concatenate((np.zeros(len(at)), self._height * self.HEIGHT))
+    seen = np.concatenate([self._view(both, height, yaw) for yaw in (0.0, self.DRIFT * 3, self.DRIFT * 6)])
     self._low, self._high = seen.min(axis=0), seen.max(axis=0)
 
-    reach, step = 1.3, 0.13
-    n = np.arange(-reach, reach + step / 2, step)
-    far = np.full(len(n), reach)
+    # round, so that it looks the same from everywhere and never gets behind the camera
+    reach, step = 1.5, 0.13
+    n = np.arange(-11, 12) * step
+    far = np.sqrt(reach ** 2 - n ** 2)
     self._grid = np.concatenate((np.stack((np.column_stack((n, -far)), np.column_stack((n, far))), axis=1),
                                  np.stack((np.column_stack((-far, n)), np.column_stack((far, n))), axis=1)))
+
+  @classmethod
+  def yaw(cls, t: float, turn_from: float) -> float:
+    """Drifts a little while the route is drawn, then keeps turning"""
+    turning = max(t - turn_from, 0.0)
+    if turning < cls.TURN_START:
+      turned = turning ** 2 / (2 * cls.TURN_START)
+    else:
+      turned = turning - cls.TURN_START / 2
+    return cls.DRIFT * t + (2 * math.pi / cls.TURN_TIME - cls.DRIFT) * turned
 
   def _view(self, xy: np.ndarray, height: np.ndarray, yaw: float) -> np.ndarray:
     across = xy[:, 0] * math.cos(yaw) - xy[:, 1] * math.sin(yaw)
@@ -78,13 +90,13 @@ class Ribbon:
     scale = self.DISTANCE / (self.DISTANCE + away * cp - height * sp)
     return np.column_stack((across * scale, -(away * sp + height * cp) * scale))
 
-  def draw(self, t: float, progress: float, rect: Rect, width: float) -> None:
-    """progress 0 to 1 of the drive's distance, rect is what the ribbon fills at most"""
+  def draw(self, t: float, turn_from: float, progress: float, rect: Rect, width: float) -> None:
+    """progress 0 to 1 of the drive's distance, rect is what the ribbon fills while it's drawn. It turns from turn_from on"""
     x, y, w, h = rect
+    yaw = self.yaw(t, turn_from)
     size = self._high - self._low
     k = min(w / size[0], h / size[1])
     center = np.array([x + w / 2, y + h / 2]) - (self._high + self._low) / 2 * k
-    yaw = self.SWAY * math.sin(2 * math.pi * t / self.SWAY_TIME)
 
     def screen(xy, height):
       return center + self._view(xy, height, yaw) * k
