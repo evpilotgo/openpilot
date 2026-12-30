@@ -173,6 +173,7 @@ class ParkedScreen:
 class PostDriveMici(NavWidget):
   DRAW_TIME = 3.6
   SETTLE_TIME = 1.4
+  TURN_FROM = DRAW_TIME + SETTLE_TIME - 0.5  # when the route has moved over
   START_DELAY = 0.3  # while it slides in
 
   def __init__(self):
@@ -203,7 +204,8 @@ class PostDriveMici(NavWidget):
     if self._view is None:
       return
     self._start = None
-    self._pager.reset(2 if week is None else 3, self.START_DELAY + self.DRAW_TIME + self.SETTLE_TIME + HOLD)
+    hold = HOLD if self._view.ribbon is None else Ribbon.TURN_TIME + Ribbon.TURN_START  # once around
+    self._pager.reset(2 if week is None else 3, self.START_DELAY + self.TURN_FROM + hold)
     gui_app.push_widget(self)
 
   def _handle_mouse_event(self, mouse_event: MouseEvent) -> None:
@@ -222,9 +224,11 @@ class PostDriveMici(NavWidget):
     if self._start is None:
       self._start = now + self.START_DELAY
     t = max(now - self._start, 0.0)
-    pages = self._pager.update(now)
+    pages = sorted(self._pager.update(now))  # the drive first, its ground reaches past the page
     for page, right in pages:
       x = rect.x + right * rect.width
+      if page > 0:
+        rl.draw_rectangle_rec(rl.Rectangle(x, rect.y, rect.width, rect.height), rl.BLACK)
       if page == 0:
         self._draw_drive(x, rect.y, t)
       elif page == 1:
@@ -256,7 +260,7 @@ class PostDriveMici(NavWidget):
       text(FontWeight.MEDIUM, labels[1], left, y + 68, 28, GREY)
     else:
       settle = ease((t - self.DRAW_TIME + 0.5) / self.SETTLE_TIME)
-      view.ribbon.draw(t, progress, mix((x + 12, y + 80, 512, 124), (x + 254, y + 78, 274, 120), settle), 3)
+      view.ribbon.draw(t, self.TURN_FROM, progress, mix((x + 12, y + 80, 512, 124), (x + 254, y + 86, 274, 114), settle), 3)
       text(FontWeight.BOLD, tr("Nice drive!"), x + 520, y + 42, 38, align=1)
       text(FontWeight.NORMAL, tr("this trip"), x + 520, y + 72, 28, GREY, align=1)
 
@@ -299,6 +303,7 @@ class PostDriveMici(NavWidget):
 
 class PostDriveBig(Widget):
   DRAW_TIME = 5.0
+  TURN_FROM = DRAW_TIME + 0.5
   SWIPE_DOWN = 160  # closes it, as on the comma four
   MARGIN = 60
 
@@ -336,7 +341,8 @@ class PostDriveBig(Widget):
     if self._view is None:
       return
     self._start = None
-    self._pager.reset(1 if week is None else 2, self.DRAW_TIME + HOLD)
+    hold = HOLD if self._view.ribbon is None else Ribbon.TURN_TIME + Ribbon.TURN_START  # once around
+    self._pager.reset(1 if week is None else 2, self.TURN_FROM + hold)
     gui_app.push_widget(self)
 
   def _handle_mouse_event(self, mouse_event: MouseEvent) -> None:
@@ -363,10 +369,12 @@ class PostDriveBig(Widget):
       self._start = now
     t = now - self._start
     rl.draw_rectangle_rec(rect, rl.BLACK)
-    pages = self._pager.update(now)
+    pages = sorted(self._pager.update(now))  # the drive first, its ground reaches past the page
     for page, right in pages:
       rl.rl_push_matrix()
       rl.rl_translatef(right * rect.width, 0, 0)
+      if page > 0:
+        rl.draw_rectangle_rec(rect, rl.BLACK)
       if page == 0:
         self._draw_drive(t)
       elif self._week is not None:
@@ -383,7 +391,10 @@ class PostDriveBig(Widget):
     progress = ease(t / self.DRAW_TIME)
     stats = view.stats(progress)
     if view.ribbon is not None:
-      view.ribbon.draw(t, progress, (80, 330, 1700, 490), 8)
+      view.ribbon.draw(t, self.TURN_FROM, progress, (80, 330, 1600, 490), 8)
+      # turned, it reaches behind the text: let it fade out there
+      for y, h, top, bottom in ((0, 270, 215, 215), (270, 90, 215, 0), (780, 80, 0, 215), (860, 220, 215, 215)):
+        rl.draw_rectangle_gradient_v(0, y, 2160, h, rl.Color(0, 0, 0, top), rl.Color(0, 0, 0, bottom))
       self._draw_headline(stats, beside=False)
       text(FontWeight.BOLD, tr("Nice drive!"), 800, 152, 92)
       text(FontWeight.NORMAL, tr("This trip"), 804, 222, 52, GREY)
