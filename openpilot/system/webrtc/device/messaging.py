@@ -29,6 +29,19 @@ AMBIENT_ADDR = 0x315
 AMBIENT_FRESH_S = 30.0
 
 
+def device_power_w(power_draw_w: float, som_w: float, periph_mv: int | None, periph_ma: int | None) -> float | None:
+  """What the comma draws, in watts, for RiView's POWER. deviceState.powerDrawW is 0 on a comma four (mici: route
+  c17ea97dc5472650/0000004d), so: its supply as the panda measures it (peripheralState, about 14.0 V x 0.65 A = 9 W
+  there); failing that the compute module alone (somPowerDrawW, about 5.5 W); None when nothing measures it."""
+  if power_draw_w > 0.05:
+    return round(power_draw_w, 1)
+  if periph_mv is not None and periph_ma is not None and periph_mv > 5000 and periph_ma > 0:
+    return round(periph_mv * periph_ma / 1e6, 1)
+  if som_w > 0.05:
+    return round(som_w, 1)
+  return None
+
+
 def power_split(can_msgs: Any) -> dict[str, int] | None:
   """{front, rear} relative to zero torque from a can message's frames, or None when 0x1E0 isn't in them"""
   for c in can_msgs:
@@ -65,6 +78,9 @@ class CerealOutgoingMessageProxy:
     self._live_mtime: float | None = None
     self._can = messaging.sub_sock("can", conflate=True) if opview else None  # only the newest, for the power split
     self._outside: tuple[int, float] | None = None  # the outside temperature from CAN, and when (monotonic)
+    # the panda's supply voltage and current, for RiView's POWER where deviceState has no power draw
+    self._periph = messaging.sub_sock("peripheralState", conflate=True) if opview else None
+    self._supply: tuple[int, int] | None = None
 
   def add_channel(self, channel):
     self.channels.append(channel)
@@ -131,6 +147,8 @@ class CerealOutgoingMessageProxy:
           continue
         self._last_sent[service] = now
         msg_dict = opview_slim.slim(service, self.sm[service])
+        if service == "deviceState":
+          msg_dict["powerDrawW"] = self._power_w(self.sm[service])
       else:
         msg_dict = self.to_json(self.sm[service])
       self._send(service, msg_dict, self.sm.logMonoTime[service], self.sm.valid[service])
@@ -150,6 +168,12 @@ class CerealOutgoingMessageProxy:
       t = outside_temp(msg.can) if msg is not None else None
       if t is not None:
         self._outside = (t, now)
+
+  def _power_w(self, ds: Any) -> float | None:
+    if self._periph is not None and (p := messaging.recv_sock(self._periph)) is not None:
+      self._supply = (p.peripheralState.voltage, p.peripheralState.current)
+    mv, ma = self._supply if self._supply is not None else (None, None)
+    return device_power_w(ds.powerDrawW, ds.somPowerDrawW, mv, ma)
 
   def _send_rivian_state(self):
     """rivian_bridge's vehicle data (rivian_vehicle.py) when it has changed, with its age by the comma's clock"""
