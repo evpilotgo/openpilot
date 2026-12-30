@@ -1,3 +1,4 @@
+import hashlib
 import json
 from unittest import mock
 
@@ -18,13 +19,16 @@ class FakeParams(dict):
 
 def bundle(ref):
   return {"short_name": ref, "display_name": ref, "ref": ref, "index": 1, "generation": "12", "environment": "development",
-          "runner": "tinygrad", "is_big": True, "minimum_selector_version": str(helpers.REQUIRED_JSON_VERSION), "models": []}
+          "runner": "tinygrad", "is_big": True, "minimum_selector_version": str(helpers.REQUIRED_JSON_VERSION),
+          "models": [{"type": "chunked", "artifact": {"file_name": f"{ref}.pkl", "download_uri": {
+            "url": f"https://x/{ref}.pkl", "sha256": hashlib.sha256(b"model").hexdigest()}}}]}
 
 
 @pytest.fixture
 def params(tmp_path, monkeypatch):
   (tmp_path / "evpilot_models_Chestnut.json").write_text(json.dumps({"bundles": [bundle("ours-1"), bundle("ours-2")]}))
   monkeypatch.setattr(fetcher, "EVPILOT_MODELS_DIR", tmp_path)
+  monkeypatch.setattr(fetcher, "LOCAL_MODELS_DIR", tmp_path / "saved")
   return FakeParams()
 
 
@@ -53,16 +57,57 @@ def test_unreadable_value_is_not_acceptance(params, value):
   assert evpilot_terms.needs_acceptance(params, "ours-1")
 
 
-@pytest.mark.parametrize("ref, accepted, downloads", [("ours-1", False, False), ("ours-1", True, True), ("sunnypilot-model", False, True)])
-def test_manager_refuses_a_model_that_wasnt_accepted(params, ref, accepted, downloads):
-  if accepted:
-    evpilot_terms.accept(params, ref)
+@pytest.fixture
+def manager(params, tmp_path, monkeypatch):
+  models = tmp_path / "models"
+  models.mkdir()
+  for module in (evpilot_terms, helpers, manager_module):
+    monkeypatch.setattr(module.Paths, "model_root", staticmethod(lambda: str(models)))
   with mock.patch.multiple(manager_module, Params=lambda: params, messaging=mock.MagicMock(), ModelFetcher=mock.MagicMock(),
                            get_active_bundle=mock.MagicMock(return_value=None)):
-    manager = manager_module.ModelManagerSP()
+    m = manager_module.ModelManagerSP()
+  m.download = mock.MagicMock()
+  m.models = models
+  return m
+
+
+def request(manager, ref):
   manager.source_models = {"qcom": [], "chestnut": ModelParser.parse_models({"bundles": [bundle(ref)]})}
-  manager.download = mock.MagicMock()
-  params["ModelManager_DownloadRef"] = ref
+  manager.params["ModelManager_DownloadRef"] = ref
   manager._process_download_requests()
-  assert manager.download.called == downloads
-  assert "ModelManager_DownloadRef" not in params  # a refused request doesn't stay queued
+
+
+def test_a_request_waits_until_the_driver_accepts(params, manager):
+  request(manager, "ours-1")
+  assert not manager.download.called
+  assert evpilot_terms.waiting_for_driver(params) == "ours-1"  # stays queued, so the dashboard shows it as pending
+  evpilot_terms.accept(params, "ours-1")
+  assert evpilot_terms.waiting_for_driver(params) is None
+  manager._process_download_requests()
+  assert manager.download.called and "ModelManager_DownloadRef" not in params
+
+
+def test_other_models_dont_wait(params, manager):
+  request(manager, "sunnypilot-model")
+  assert manager.download.called and "ModelManager_DownloadRef" not in params
+
+
+def test_a_downloaded_model_doesnt_ask(params, manager):
+  (manager.models / "ours-1.pkl").write_bytes(b"model")
+  params["ModelManager_DownloadRef"] = "ours-1"
+  assert evpilot_terms.waiting_for_driver(params) is None
+  request(manager, "ours-1")
+  assert manager.download.called and "ModelManager_DownloadRef" not in params
+
+
+def test_a_partial_download_asks(params, manager):
+  (manager.models / "ours-1.pkl").write_bytes(b"model")
+  (manager.models / "ours-1.pkl.download").write_text("{}")
+  request(manager, "ours-1")
+  assert not manager.download.called and evpilot_terms.waiting_for_driver(params) == "ours-1"
+
+
+def test_a_damaged_file_asks(params, manager):
+  (manager.models / "ours-1.pkl").write_bytes(b"something else")
+  request(manager, "ours-1")
+  assert not manager.download.called and evpilot_terms.waiting_for_driver(params) == "ours-1"

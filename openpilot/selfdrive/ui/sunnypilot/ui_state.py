@@ -57,6 +57,7 @@ class UIStateSP:
     self.screensaver_enabled: bool = False
 
     self.drive_recorder = DriveRecorder()
+    self.update_callbacks: list[Callable[[], None]] = []  # also run while the screen is off, unlike nav stack ticks
     self.post_drive_screen: bool = True
 
     self.active_bundle = None
@@ -92,6 +93,8 @@ class UIStateSP:
     else:
       self.sunnylink_state.stop()
     self.drive_recorder.update(self.started, self.sm)
+    for callback in self.update_callbacks:
+      callback()
 
   def onroad_brightness_handle_alerts(self, _ui_state, alert):
     if not _ui_state.received_since_started("carState"):

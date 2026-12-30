@@ -20,9 +20,9 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.hardware.hw import Paths
 
 from openpilot.cereal import messaging, custom
-from openpilot.sunnypilot.models.evpilot_terms import needs_acceptance
+from openpilot.sunnypilot.models.evpilot_terms import downloaded_files, needs_acceptance
 from openpilot.sunnypilot.models.fetcher import ModelFetcher, is_evpilot_model, load_local_bundles
-from openpilot.sunnypilot.models.helpers import (ACTIVE_BUNDLE_KEYS, get_active_bundle, get_selected_bundle,
+from openpilot.sunnypilot.models.helpers import (ACTIVE_BUNDLE_KEYS, bundle_is_valid_locally, get_active_bundle, get_selected_bundle,
                                                   resolve_bundle_by_ref, validate_active_bundles, verify_file)
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_centering import LaneCentering, get_lane_centering
 
@@ -447,11 +447,15 @@ class ModelManagerSP:
       if not resolved:
         return
       model_to_download, source = resolved
-      self._download_ref = ref_to_download
       if needs_acceptance(self.params, ref_to_download):  # EVPilot: e.g. requested over sunnylink
-        cloudlog.warning(f"model {ref_to_download} not downloaded: its terms weren't accepted on this comma")
-        self._release_download_ref()
-        continue
+        files = downloaded_files(ref_to_download)
+        if not files:
+          return  # stays queued while the UI asks the driver, who accepts or removes it
+        if not bundle_is_valid_locally(model_to_download):
+          for path in files:
+            _remove_file(path)  # damaged: it has to be downloaded again, so ask
+          return
+      self._download_ref = ref_to_download
       try:
         self.download(model_to_download, Paths.model_root(), source)
       except DownloadCancelled:

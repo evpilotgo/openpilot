@@ -26,6 +26,7 @@ class FakeParams(dict):
 def params(tmp_path, monkeypatch):
   (tmp_path / "evpilot_models_Chestnut.json").write_text(json.dumps({"bundles": [bundle("ours-1"), bundle("ours-2")]}))
   monkeypatch.setattr(fetcher, "EVPILOT_MODELS_DIR", tmp_path)
+  monkeypatch.setattr(fetcher, "LOCAL_MODELS_DIR", tmp_path / "saved")
   return FakeParams()
 
 

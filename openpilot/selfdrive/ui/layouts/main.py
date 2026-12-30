@@ -15,6 +15,8 @@ if gui_app.sunnypilot_ui():
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.settings import SettingsLayoutSP as SettingsLayout
   from openpilot.selfdrive.ui.sunnypilot.layouts.home import HomeLayoutSP as HomeLayout
 
+from openpilot.selfdrive.ui.sunnypilot.layouts.settings.models import model_terms_dialog
+from openpilot.selfdrive.ui.sunnypilot.model_terms_prompt import ModelTermsPrompt
 from openpilot.selfdrive.ui.sunnypilot.post_drive.screen import PostDriveBig
 
 
@@ -57,6 +59,8 @@ class MainLayout(Widget):
     self._onboarding_window = OnboardingWindow()
     if not self._onboarding_window.completed:
       gui_app.push_widget(self._onboarding_window)
+
+    self._model_terms_prompt = ModelTermsPrompt(model_terms_dialog, lambda: gui_app.widget_in_stack(self._onboarding_window))
 
   def _render(self, _):
     self._handle_onroad_transition()

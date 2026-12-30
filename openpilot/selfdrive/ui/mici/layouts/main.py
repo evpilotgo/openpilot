@@ -16,6 +16,8 @@ if gui_app.sunnypilot_ui():
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts.settings import SettingsLayoutSP as SettingsLayout
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home import MiciHomeLayoutSP as MiciHomeLayout
 
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import ModelTermsDialog
+from openpilot.selfdrive.ui.sunnypilot.model_terms_prompt import ModelTermsPrompt
 from openpilot.selfdrive.ui.sunnypilot.post_drive.screen import PostDriveMici
 
 ONROAD_DELAY = 2.5  # seconds
@@ -68,6 +70,8 @@ class MiciMainLayout(Scroller):
     self._onboarding_window = OnboardingWindow(lambda: gui_app.pop_widgets_to(self))
     if not self._onboarding_window.completed:
       gui_app.push_widget(self._onboarding_window)
+
+    self._model_terms_prompt = ModelTermsPrompt(ModelTermsDialog, lambda: gui_app.widget_in_stack(self._onboarding_window))
 
     # initialize correct onroad layout
     self._on_body_changed()

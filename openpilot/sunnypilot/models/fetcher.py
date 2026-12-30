@@ -7,6 +7,7 @@ See the LICENSE.md file in the root directory for more details.
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -77,9 +78,12 @@ class ModelParser:
     return [bundle for bundle in found_bundles if is_bundle_version_compatible(bundle.to_dict())]
 
 
-# EVPilot: models we publish, ready to download from the picker. One JSON per source, same schema as the catalog. They ship
-# with the branch, so a new model or file needs a commit, and the manager checks each download against the sha256 here.
+# EVPilot: models we publish, ready to download from the picker. The list is hosted (same schema as the catalog), so a new
+# model needs no branch update. The last good copy is kept in LOCAL_MODELS_DIR; the one that ships with the branch is only
+# used until the first fetch. The manager checks each download against the sha256 in the list.
 EVPILOT_MODELS_DIR = Path(__file__).parent
+EVPILOT_MODELS_URL = "https://raw.githubusercontent.com/evpilotgo/models/refs/heads/main"
+EVPILOT_LISTS = {"chestnut": f"{EVPILOT_MODELS_URL}/evpilot_models_chestnut.json"}
 
 # EVPilot: models compiled on this device (e.g. a fine-tune's ONNX) are listed next to the catalog's.
 # One JSON per source, same schema as the catalog ({"bundles": [...]}); write it with add_local_model.py.
@@ -105,7 +109,47 @@ def load_local_bundles(suffix: str) -> list[custom.ModelManagerSP.ModelBundle]:
 
 
 def load_evpilot_bundles(suffix: str) -> list[custom.ModelManagerSP.ModelBundle]:
-  return _load_bundles(EVPILOT_MODELS_DIR / f"evpilot_models{suffix}.json")
+  name = f"evpilot_models{suffix}.json"
+  return _load_bundles(LOCAL_MODELS_DIR / name) or _load_bundles(EVPILOT_MODELS_DIR / name)
+
+
+def _check_evpilot_list(data: dict) -> None:
+  """Raises unless every entry can be used. The driver of a model that's missing from the list goes back to the default
+  one, so a damaged list must never replace a good one."""
+  if len(ModelParser.parse_models(data)) == 0:
+    raise ValueError("no usable models")
+  for bundle in data["bundles"]:
+    if not bundle.get("ref"):
+      raise ValueError("model without a ref")
+    for model in bundle["models"]:
+      artifact, uri = model["artifact"], model["artifact"]["download_uri"]
+      if os.path.basename(artifact["file_name"]) != artifact["file_name"] or not uri["url"].startswith("https://") or \
+         not re.fullmatch(r"[0-9a-f]{64}", uri["sha256"]):
+        raise ValueError(f"bad file for {bundle['short_name']}")
+
+
+def fetch_evpilot_list(source: str, suffix: str) -> None:
+  """Saves the hosted list. On any problem the last good copy stays."""
+  if source not in EVPILOT_LISTS:
+    return
+  try:
+    response = requests.get(EVPILOT_LISTS[source], timeout=10)
+    response.raise_for_status()
+    data = response.json()
+    _check_evpilot_list(data)
+    path = LOCAL_MODELS_DIR / f"evpilot_models{suffix}.json"
+    text = json.dumps(data)
+    if path.is_file() and path.read_text() == text:
+      return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    with open(tmp, "w") as f:
+      f.write(text)
+      f.flush()
+      os.fsync(f.fileno())
+    tmp.replace(path)
+  except Exception as e:
+    cloudlog.warning(f"EVPilot model list not updated for {source}: {type(e).__name__}: {e}")
 
 
 def is_evpilot_model(ref: str) -> bool:
@@ -177,9 +221,10 @@ class ModelFetcher:
       for source, (_, suffix) in self.MODEL_SOURCES.items()
     }
     self._refetched: set[str] = set()
+    # the sunnylink dashboard loads its lists from these. EVPilot: ours has sunnypilot's Chestnut models and our own
     self.params.put("ModelManager_ActiveJson", {
       "qcom": self.MODEL_URL,
-      "chestnut": self.MODEL_URL_CHESTNUT,
+      "chestnut": f"{EVPILOT_MODELS_URL}/{self.MODEL_URL_CHESTNUT.rsplit('/', 1)[1]}",
     }, block=True)
 
   @staticmethod
@@ -190,7 +235,7 @@ class ModelFetcher:
     """Fetches fresh model data from remote and updates cache.
     Returns None on transport errors. Raises on 404 and other fatal HTTP errors.
     """
-    model_url, _ = self.MODEL_SOURCES[source]
+    model_url, suffix = self.MODEL_SOURCES[source]
     try:
       response = requests.get(model_url, timeout=10)
 
@@ -205,6 +250,7 @@ class ModelFetcher:
       json_data = response.json()
       parsed = self.model_parser.parse_models(json_data)
       if parsed:
+        fetch_evpilot_list(source, suffix)  # before the sync time is set, which ends a refresh in the UI
         self.model_caches[source].set(json_data)
         cloudlog.debug(f"Successfully updated models cache for {source}")
       return parsed

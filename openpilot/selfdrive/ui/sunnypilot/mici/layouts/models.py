@@ -73,12 +73,13 @@ class CurrentModelInfo(Widget):
 
 class ModelTermsDialog(SettingDescriptionDialog):
   """EVPilot: the model's terms, then accept or decline. Swiping it away declines."""
-  def __init__(self, on_accept):
+  def __init__(self, on_accept, on_decline=None):
     super().__init__(tr("before you\nuse this model"), evpilot_terms.TERMS)
     accept_btn = BigConfirmationCircleButton(tr("accept\nterms"), gui_app.texture("icons_mici/setup/driver_monitoring/dm_check.png", 64, 64),
                                              lambda: self.dismiss(on_accept))
     decline_btn = BigCircleButton(gui_app.texture("icons_mici/setup/cancel.png", 64, 64), red=True)
-    decline_btn.set_click_callback(lambda: self.dismiss())
+    decline_btn.set_click_callback(lambda: self.dismiss(on_decline))
+    self.set_back_callback(on_decline)
     self._scroller.add_widgets([accept_btn, decline_btn])
 
 

@@ -28,7 +28,7 @@ from unittest import mock
 from openpilot.cereal import custom
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot.models import manager as manager_module
-from openpilot.sunnypilot.models.fetcher import ModelFetcher, get_cached_bundles
+from openpilot.sunnypilot.models.fetcher import EVPILOT_MODELS_URL, ModelFetcher, get_cached_bundles
 from openpilot.sunnypilot.models import helpers
 from openpilot.sunnypilot.models.helpers import (ACTIVE_BUNDLE_KEYS, get_active_bundle, get_active_source, get_selected_bundle,
                                                   resolve_bundle_by_ref, validate_active_bundles)
@@ -594,6 +594,13 @@ def manifest_params(qcom_manifest, chestnut_manifest=None):
 
 
 class TestModelFetcher(OpenpilotTestCase):
+  def setUp(self):
+    super().setUp()
+    # only the catalog's models here: EVPilot's own list is in test_evpilot_list.py
+    patcher = mock.patch("openpilot.sunnypilot.models.fetcher.load_evpilot_bundles", return_value=[])
+    patcher.start()
+    self.addCleanup(patcher.stop)
+
   def refetch(self, fetcher, *bundles):
     fetched = fetcher.model_parser.parse_models({"bundles": list(bundles)})
     return mock.patch.object(fetcher, "_fetch_and_cache_models", return_value=fetched)
@@ -614,7 +621,8 @@ class TestModelFetcher(OpenpilotTestCase):
   def test_active_json_has_both_urls(self):
     params = mock.MagicMock()
     ModelFetcher(params)
-    params.put.assert_any_call("ModelManager_ActiveJson", {"qcom": ModelFetcher.MODEL_URL, "chestnut": ModelFetcher.MODEL_URL_CHESTNUT}, block=True)
+    catalog = ModelFetcher.MODEL_URL_CHESTNUT.rsplit("/", 1)[1]
+    params.put.assert_any_call("ModelManager_ActiveJson", {"qcom": ModelFetcher.MODEL_URL, "chestnut": f"{EVPILOT_MODELS_URL}/{catalog}"}, block=True)
 
   def test_matching_caches_are_used_without_fetch(self):
     fetcher = ModelFetcher(manifest_params({"bundles": [manifest_bundle("small", "aaa")]}))

@@ -32,6 +32,17 @@ if gui_app.sunnypilot_ui():
   from openpilot.system.ui.sunnypilot.widgets.list_view import button_item_sp as button_item
 
 
+def model_terms_dialog(on_accept, on_decline=None) -> ConfirmDialog:
+  """EVPilot: the model's terms, accept or decline"""
+  def _callback(result):
+    if result == DialogResult.CONFIRM:
+      on_accept()
+    elif on_decline is not None:
+      on_decline()
+
+  return ConfirmDialog(evpilot_terms.TERMS, tr("Accept"), tr("Decline"), callback=_callback)
+
+
 class ModelsLayout(Widget):
   def __init__(self):
     super().__init__()
@@ -277,12 +288,11 @@ class ModelsLayout(Widget):
   def _show_terms(bundle):
     ref = bundle.ref
 
-    def _callback(result):
-      if result == DialogResult.CONFIRM:
-        evpilot_terms.accept(ui_state.params, ref)
-        ui_state.params.put("ModelManager_DownloadRef", ref)
+    def _accept():
+      evpilot_terms.accept(ui_state.params, ref)
+      ui_state.params.put("ModelManager_DownloadRef", ref)
 
-    gui_app.push_widget(ConfirmDialog(evpilot_terms.TERMS, tr("Accept"), tr("Decline"), callback=_callback))
+    gui_app.push_widget(model_terms_dialog(_accept))
 
   def _resolve_selected_bundle(self, ref):
     source_bundles = {source: bundles_for_source(source) for source in ("qcom", "chestnut")}
