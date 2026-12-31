@@ -206,14 +206,15 @@ class HudRenderer(Widget):
     self._draw_steering_wheel(rect)
 
   def _draw_model_source(self, rect: rl.Rectangle) -> None:
-    loading = ui_state.chestnut_state == ChestnutState.LOADING
+    state = ui_state.big_model_icon_state
+    loading = state == ChestnutState.LOADING
     if loading:
       icon = self._txt_chestnut
       opacity = 0.35 + 0.65 * (0.5 - 0.5 * math.cos(rl.get_time() * 6.0))
-    elif ui_state.chestnut_state in (ChestnutState.UNCOMPILED, ChestnutState.FAILED):
+    elif state in (ChestnutState.UNCOMPILED, ChestnutState.FAILED):
       icon = self._txt_chestnut_orange
       opacity = 1.0
-    elif ui_state.chestnut_state == ChestnutState.ACTIVE:
+    elif state == ChestnutState.ACTIVE:
       icon = self._txt_chestnut_green
       opacity = 1.0
     else:
