@@ -17,6 +17,7 @@ MAX_TIME_OFFROAD_S = 30*3600
 MIN_ON_TIME_S = 3600
 DELAY_SHUTDOWN_TIME_S = 300 # Wait at least DELAY_SHUTDOWN_TIME_S seconds after offroad_time to shutdown.
 VOLTAGE_SHUTDOWN_MIN_OFFROAD_TIME_S = 60
+UNATTENDED_START_TIME_S = 600         # Time on after the parked car boots the device by itself
 
 class PowerMonitoring:
   def __init__(self):
@@ -29,6 +30,9 @@ class PowerMonitoring:
     self.car_voltage_instant_mV = 12e3          # Last value of peripheralState voltage
     self.integration_lock = threading.Lock()
 
+    # The supply booted the device, not the power button. Until there's ignition, the car probably just woke up while parked
+    self.unattended_start = HARDWARE.started_by_external_power()
+
     car_battery_capacity_uWh = self.params.get("CarBatteryCapacity") or 0
 
     # Reset capacity if it's low
@@ -36,6 +40,9 @@ class PowerMonitoring:
 
   # Calculation tick
   def calculate(self, voltage: float | None, ignition: bool):
+    if ignition:
+      self.unattended_start = False
+
     try:
       now = time.monotonic()
 
@@ -111,6 +118,11 @@ class PowerMonitoring:
       return 0 < param * 60 <= offroad_time
     return offroad_time > MAX_TIME_OFFROAD_S
 
+  # Nobody asked for this boot, don't stay on for the whole Max Time Offroad. Always On still stays on
+  def unattended_start_exceeded(self, offroad_time: float, started_seen: bool) -> bool:
+    always_on = self.params.get("MaxTimeOffroad") == 0
+    return self.unattended_start and not started_seen and not always_on and offroad_time > UNATTENDED_START_TIME_S
+
   # See if we need to shutdown
   def should_shutdown(self, ignition: bool, in_car: bool, offroad_timestamp: float | None, started_seen: bool):
     if offroad_timestamp is None:
@@ -123,11 +135,13 @@ class PowerMonitoring:
                             offroad_time > VOLTAGE_SHUTDOWN_MIN_OFFROAD_TIME_S)
     should_shutdown |= self.max_time_offroad_exceeded(offroad_time)
     should_shutdown |= low_voltage_shutdown
+    unattended_start_exceeded = self.unattended_start_exceeded(offroad_time, started_seen)
+    should_shutdown |= unattended_start_exceeded
     should_shutdown |= (self.car_battery_capacity_uWh <= 0)
     should_shutdown &= not ignition
     should_shutdown &= (not self.params.get_bool("DisablePowerDown"))
     should_shutdown &= in_car
     should_shutdown &= offroad_time > DELAY_SHUTDOWN_TIME_S
     should_shutdown |= self.params.get_bool("ForcePowerDown")
-    should_shutdown &= started_seen or (now > MIN_ON_TIME_S)
+    should_shutdown &= started_seen or unattended_start_exceeded or (now > MIN_ON_TIME_S)
     return should_shutdown

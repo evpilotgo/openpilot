@@ -27,6 +27,8 @@ class DrivingLayoutMici(NavScroller):
     always_show_set_speed_toggle = BigParamControl("always show set speed", "AlwaysShowSetSpeed",
                                                    description="Keep a small set speed in the top corner while engaged,\n" +
                                                                "instead of hiding it a few seconds after a change.")
+    post_drive_toggle = BigParamControl("post-drive screen", "PostDriveScreen",
+                                        description="Show your route and how much openpilot drove\nafter you shift to Park.")
     # EVPilot: eyes instead of the road view
     self._evie_mode_toggle = BigMultiParamToggle("evie mode", "EvieMode", ["off", "with riview", "always"],
                                                  description="Friendly eyes instead of the road view. They follow the drive,\n" +
@@ -59,6 +61,7 @@ class DrivingLayoutMici(NavScroller):
       self._evie_mode_toggle,
       self._evie_style_toggle,
       evie_speed_pills_toggle,
+      post_drive_toggle,
       always_on_dm_toggle,
       ldw_toggle,
       enable_openpilot,
@@ -69,6 +72,7 @@ class DrivingLayoutMici(NavScroller):
       ("IsLdwEnabled", ldw_toggle),
       ("AlwaysShowSetSpeed", always_show_set_speed_toggle),
       ("EvieSpeedPills", evie_speed_pills_toggle),
+      ("PostDriveScreen", post_drive_toggle),
       ("AlwaysOnDM", always_on_dm_toggle),
       ("OpenpilotEnabledToggle", enable_openpilot),
     )
