@@ -7,10 +7,18 @@ See the LICENSE.md file in the root directory for more details.
 LIMIT_ADAPT_ACC = -1.  # m/s^2 Ideal acceleration for the adapting (braking) phase when approaching speed limits.
 LIMIT_MAX_MAP_DATA_AGE = 10.  # s Maximum time to hold to map data, then consider it invalid inside limits controllers.
 
-# EVPilot: Speed Limit Follow waits this long before moving the set speed, so a click on the set speed can keep yours.
-# A lower limit waits less: on the 12-10/12-11 drives 5 s left the truck over a lower limit too long.
-FOLLOW_RAISE_WINDOW = 5.  # s
+# EVPilot: Speed Limit Follow waits this long before a lower limit moves the set speed, so a + click can keep yours. On the
+# 12-10/12-11 drives 5 s left the truck over a lower limit too long.
 FOLLOW_DROP_WINDOW = 2.5  # s
+# s. A raise or a big drop waits this long for a click toward it, then it's ignored.
+FOLLOW_CONFIRM_WINDOW = 5.
+# A drop of at least this share of the set speed needs a click: 44 -> 22 and 65 -> 35 do, 55 -> 35 and 65 -> 45 don't.
+FOLLOW_BIG_DROP = 0.4
+# Limits this close to the set speed are ignored.
+FOLLOW_MIN_CHANGE = {
+  True: 3,   # km/h
+  False: 2,  # mph
+}
 
 # EVPilot: a lower map limit ahead is handed on early enough that the truck reaches it where it begins. Once handed on,
 # Speed Limit Follow waits FOLLOW_DROP_WINDOW, then lowers the set speed, and the planner's cruise law slows to it at

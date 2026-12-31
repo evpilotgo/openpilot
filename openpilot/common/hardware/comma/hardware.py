@@ -2,6 +2,7 @@ import configparser
 import glob
 import json
 import os
+import re
 import socket
 import subprocess
 import time
@@ -105,6 +106,16 @@ class HardwareComma(HardwareBase):
 
   def get_device_type(self):
     return get_device_type()
+
+  def started_by_external_power(self) -> bool:
+    # the panda boots the comma four this way, the PMIC logs it early in the kernel's boot
+    if self.get_device_type() != "mici":
+      return False
+    try:
+      dmesg = subprocess.check_output(["sudo", "dmesg"], timeout=5, encoding='utf8', errors='replace')
+    except Exception:
+      return False
+    return re.search(r"PMIC@SID0:? Power-on reason: Triggered from CBL .*'cold' boot", dmesg) is not None
 
   def reboot(self, reason=None):
     subprocess.check_output(["sudo", "reboot"])

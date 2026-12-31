@@ -1,7 +1,7 @@
 from openpilot.cereal import custom
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import FOLLOW_DROP_WINDOW as DROP, FOLLOW_RAISE_WINDOW as RAISE
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import FOLLOW_CONFIRM_WINDOW as ASK, FOLLOW_DROP_WINDOW as DROP
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_follow import SpeedLimitFollow
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 
@@ -29,6 +29,10 @@ class Sim:
         self.set_speed = self.f.target
     return self
 
+  def click(self, mph, limit_mph):
+    self.set_speed += mph * MPH
+    return self.step(limit_mph)
+
   @property
   def set_mph(self):
     return round(self.set_speed / MPH)
@@ -43,23 +47,6 @@ def test_change_applies_after_the_window():
   assert s.set_mph == 45 and s.f.state == FollowState.idle and s.chimes == 1
   s.step(45, 10)  # nothing more for the same limit
   assert s.set_mph == 45 and s.chimes == 1
-
-
-def test_up_and_down():
-  s = Sim(55).step(65, RAISE + 0.2)  # a highway raise applies on its own
-  assert s.set_mph == 65
-  s.step(35, DROP + 0.2)
-  assert s.set_mph == 35 and s.chimes == 2
-
-
-def test_click_in_the_window_denies_and_keeps_the_limit_alone():
-  s = Sim(55).step(45, 1)
-  s.set_speed = 56 * MPH  # driver clicks + on the wheel
-  s.step(45, RAISE + 5)
-  assert s.set_mph == 56 and s.f.state == FollowState.idle and s.chimes == 1
-  # a new limit is offered again
-  s.step(65, RAISE + 0.2)
-  assert s.set_mph == 65 and s.chimes == 2
 
 
 def test_new_limit_during_window_restarts():
@@ -93,48 +80,92 @@ def test_no_limit():
   assert s.chimes == 0 and s.set_mph == 55
 
 
-def test_lower_limit_waits_less_than_a_higher_one():
-  s = Sim(55).step(45, DROP + 0.2)
-  assert s.set_mph == 45
-  s = Sim(55).step(65, DROP + 0.2)
-  assert s.set_mph == 55  # a higher limit still waits the full window
-  s.step(65, RAISE - DROP)
-  assert s.set_mph == 65
-
-
-def test_raise_below_50_needs_a_plus_click():
-  s = Sim(35).step(45)
-  assert s.f.state == FollowState.pending and s.f.confirm and s.chimes == 1
-  s.step(45, 1)
-  s.set_speed = 36 * MPH  # driver clicks + once
-  s.step(45)
-  assert s.set_mph == 45 and s.f.state == FollowState.idle
-
-
-def test_raise_below_50_without_a_click_is_ignored():
-  s = Sim(35).step(45, RAISE + 5)
-  assert s.set_mph == 35 and s.f.state == FollowState.idle and s.chimes == 1
-  s.step(45, 10)  # not asked again for the same limit
-  assert s.set_mph == 35 and s.chimes == 1
-  s.step(30, DROP + 0.2)  # a drop still applies on its own
-  assert s.set_mph == 30
-
-
-def test_raise_below_50_minus_click_keeps_yours():
-  s = Sim(35).step(45, 1)
-  s.set_speed = 34 * MPH
-  s.step(45, RAISE + 1)
-  assert s.set_mph == 34
-
-
-def test_raise_into_or_out_of_town_needs_a_click():
-  assert Sim(45).step(55).f.confirm      # set speed below 50
-  assert Sim(55).step(45).f.confirm is False  # a drop never asks
-  assert Sim(55).step(65).f.confirm is False  # both at or above 50: automatic
-
-
 def test_quiet_mode_plays_the_raise_chime():
   from openpilot.cereal import custom
   from openpilot.sunnypilot.selfdrive.ui.quiet_mode import ALERTS_ALWAYS_PLAY
   sp = custom.SelfdriveStateSP.AudibleAlert
   assert sp.promptSpeedLimitRaise in ALERTS_ALWAYS_PLAY and sp.promptSingleHigh not in ALERTS_ALWAYS_PLAY
+
+
+def test_every_raise_needs_a_plus_click():
+  for start, limit in ((35, 45), (45, 55), (55, 65)):  # in town, out of town, on the highway
+    s = Sim(start).step(limit, ASK + 5)
+    assert s.set_mph == start and s.f.state == FollowState.idle and s.chimes == 1
+    s.step(limit, 10)  # not asked again for the same limit
+    assert s.set_mph == start and s.chimes == 1
+    s = Sim(start).step(limit, 1)
+    assert s.f.confirm and s.click(1, limit).set_mph == limit and s.f.state == FollowState.idle
+
+
+def test_big_drop_needs_a_minus_click():
+  for start, limit in ((44, 22), (45, 22), (65, 35), (75, 45), (50, 30)):
+    s = Sim(start).step(limit, ASK + 5)
+    assert s.set_mph == start and s.f.state == FollowState.idle and s.chimes == 1
+    s = Sim(start).step(limit, 1)
+    assert s.f.confirm and s.click(-1, limit).set_mph == limit and s.f.state == FollowState.idle
+
+
+def test_ordinary_drop_applies_on_its_own():
+  for start, limit in ((65, 45), (55, 35), (44, 28), (40, 25), (75, 65)):
+    s = Sim(start).step(limit)
+    assert not s.f.confirm
+    assert s.step(limit, DROP + 0.2).set_mph == limit
+
+
+def test_click_direction_means_the_same_everywhere():
+  # toward the new limit takes it at once, away from it keeps the driver's
+  assert Sim(55).step(45, 1).click(-1, 45).set_mph == 45
+  assert Sim(55).step(45, 1).click(1, 45).step(45, 10).set_mph == 56
+  assert Sim(44).step(22, 1).click(1, 22).step(22, 10).set_mph == 45
+  assert Sim(35).step(45, 1).click(-1, 45).step(45, 10).set_mph == 34
+
+
+def test_kept_limit_is_left_alone_until_a_different_one():
+  s = Sim(55).step(45, 1).click(1, 45).step(45, 10)
+  assert s.set_mph == 56 and s.chimes == 1
+  assert s.step(40, DROP + 0.2).set_mph == 40 and s.chimes == 2
+
+
+def test_tiny_changes_are_ignored():
+  for limit in (43, 44, 46, 47):
+    s = Sim(45).step(limit, 10)
+    assert s.set_mph == 45 and s.chimes == 0
+  assert Sim(45).step(42).chimes == 1 and Sim(45).step(48).chimes == 1
+
+
+def test_window_ends_quietly_when_the_limit_returns_near_the_set_speed():
+  s = Sim(45).step(22, 1).step(44, 10)
+  assert s.set_mph == 45 and s.chimes == 1 and s.f.state == FollowState.idle
+
+
+def test_big_drop_replaced_by_an_ordinary_one():
+  s = Sim(55).step(25, 1).step(45, DROP + 0.2)
+  assert s.set_mph == 45
+
+
+def test_metric():
+  def run(start, limit, t):
+    f, v, k = SpeedLimitFollow(), start / 3.6, 0
+    for _ in range(round(t / DT_MDL)):
+      f.update(True, True, v, limit / 3.6, True, EventsSP())
+      if f.counter != k:
+        k, v = f.counter, f.target
+    return round(v * 3.6)
+  assert run(100, 80, DROP + 0.2) == 80
+  assert run(70, 30, ASK + 5) == 70   # big drop: asks
+  assert run(100, 97, 10) == 100      # within 3 km/h
+  assert run(80, 100, ASK + 5) == 80  # raise: asks
+
+
+def test_alert_text():
+  from types import SimpleNamespace as NS
+  from openpilot.sunnypilot.selfdrive.selfdrived.events import speed_limit_follow_alert
+  sp = custom.SelfdriveStateSP.AudibleAlert
+
+  def alert(keep, target, confirm):
+    sl = NS(follow=NS(target=target * MPH, keep=keep * MPH, confirm=confirm), resolver=NS(distToSpeedLimit=0.))
+    a = speed_limit_follow_alert(None, None, {'longitudinalPlanSP': NS(speedLimit=sl)}, False, 0, None)
+    return a.alert_text_1, a.alert_text_2, a.audible_alert
+  assert alert(44, 22, True) == ("Speed limit 22 mph: click - to set", "Otherwise staying at 44 mph", sp.promptSpeedLimitRaise)
+  assert alert(35, 45, True) == ("Speed limit 45 mph: click + to set", "Otherwise staying at 35 mph", sp.promptSpeedLimitRaise)
+  assert alert(55, 45, False) == ("Set speed changing to 45 mph", "Click + to keep 55 mph", sp.promptSingleHigh)

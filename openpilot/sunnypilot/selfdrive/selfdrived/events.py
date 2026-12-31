@@ -28,23 +28,23 @@ IS_MICI = HARDWARE.get_device_type() == 'mici'
 
 
 def speed_limit_follow_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
-  # EVPilot (Rivian): the set speed moves to the new limit after the deny window, unless the driver changes it
+  # EVPilot (Rivian): raises and big drops need a click toward the new limit, other drops apply unless + is clicked
   conv = CV.MS_TO_KPH if metric else CV.MS_TO_MPH
   unit = "km/h" if metric else "mph"
   follow = sm['longitudinalPlanSP'].speedLimit.follow
   target, keep = round(follow.target * conv), round(follow.keep * conv)
-  # raises get their own sound, which plays even in Quiet Mode
-  sound = AudibleAlertSP.promptSpeedLimitRaise if target > keep else AudibleAlertSP.promptSingleHigh
+  # a limit that waits for a click gets its own sound, which plays even in Quiet Mode
+  sound = AudibleAlertSP.promptSpeedLimitRaise if follow.confirm else AudibleAlertSP.promptSingleHigh
   if follow.confirm:
     return Alert(
-      f"Speed limit {target} {unit}: click + to set",
+      f"Speed limit {target} {unit}: click {'+' if target > keep else '-'} to set",
       f"Otherwise staying at {keep} {unit}",
       AlertStatus.normal, AlertSize.mid,
       Priority.LOW, VisualAlert.none, sound, .2)
   ahead = sm['longitudinalPlanSP'].speedLimit.resolver.distToSpeedLimit > 0.  # a lower map limit coming up
   return Alert(
     f"{'Limit ahead: set speed to' if ahead else 'Set speed changing to'} {target} {unit}",
-    f"Click set speed to keep {keep} {unit}",
+    f"Click + to keep {keep} {unit}",
     AlertStatus.normal, AlertSize.mid,
     Priority.LOW, VisualAlert.none, sound, .2)
 

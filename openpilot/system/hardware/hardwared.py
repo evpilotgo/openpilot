@@ -458,7 +458,7 @@ def hardware_thread(end_event, hw_queue) -> None:
     shutdown_since = (shutdown_since or time.monotonic()) if should_shutdown else None  # the cap restarts if the car wakes first
     capped = shutdown_since is not None and time.monotonic() - shutdown_since > JETLINK_SHUTDOWN_CAP_S
     if HOOKS.shutdown_step(should_shutdown, f"offroad since {off_ts}") or capped:
-      cloudlog.warning(f"shutting device down, offroad since {off_ts}")
+      cloudlog.warning(f"shutting device down, offroad since {off_ts}, unattended start {power_monitor.unattended_start}")
       params.put_bool("DoShutdown", True, block=True)
 
     reason = HOOKS.reason()  # why the link the user turned on can't run; None with it off

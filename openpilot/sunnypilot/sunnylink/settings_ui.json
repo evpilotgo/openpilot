@@ -1391,6 +1391,12 @@
               ]
             },
             {
+              "key": "PostDriveScreen",
+              "widget": "toggle",
+              "title": "Post-Drive Screen",
+              "description": "Show your route and how much openpilot drove after you shift to Park."
+            },
+            {
               "key": "ScreenSaverEnabled",
               "widget": "toggle",
               "title": "Screen Saver",

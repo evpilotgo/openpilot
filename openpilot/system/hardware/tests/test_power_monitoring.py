@@ -2,7 +2,8 @@ from openpilot.common.parameterized import parameterized
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.params import Params
 from openpilot.system.hardware.power_monitoring import PowerMonitoring, CAR_BATTERY_CAPACITY_uWh, \
-  CAR_CHARGING_RATE_W, VBATT_PAUSE_CHARGING, DELAY_SHUTDOWN_TIME_S, MAX_TIME_OFFROAD_S
+  CAR_CHARGING_RATE_W, VBATT_PAUSE_CHARGING, DELAY_SHUTDOWN_TIME_S, MAX_TIME_OFFROAD_S, MIN_ON_TIME_S, \
+  UNATTENDED_START_TIME_S
 
 # Create fake time
 ssb = 0.
@@ -229,3 +230,43 @@ class TestPowerMonitoring(OpenpilotTestCase):
     result = pm.max_time_offroad_exceeded(offroad_time_s)
 
     assert result == expected_result
+
+  def _shutdown_at(self, pm, uptime, ignition=False, in_car=True, started_seen=False):
+    set_mock_time(uptime)
+    return pm.should_shutdown(ignition, in_car, 0., started_seen)
+
+  def _unattended(self, mocker, unattended=True):
+    pm_patch(mocker, "HARDWARE.started_by_external_power", unattended)
+    pm = PowerMonitoring()
+    pm.car_battery_capacity_uWh = CAR_BATTERY_CAPACITY_uWh
+    return pm
+
+  def test_unattended_start(self, mocker):
+    self.params.put("MaxTimeOffroad", 120, block=True)
+    pm = self._unattended(mocker)
+    assert not self._shutdown_at(pm, UNATTENDED_START_TIME_S - 2)
+    assert self._shutdown_at(pm, UNATTENDED_START_TIME_S + 2)
+    assert not self._shutdown_at(pm, UNATTENDED_START_TIME_S + 2, ignition=True)
+    assert not self._shutdown_at(pm, UNATTENDED_START_TIME_S + 2, in_car=False)
+
+  def test_unattended_start_always_on(self, mocker):
+    self.params.put("MaxTimeOffroad", 0, block=True)
+    assert not self._shutdown_at(self._unattended(mocker), MAX_TIME_OFFROAD_S * 2)
+
+  def test_unattended_start_then_drive(self, mocker):
+    self.params.put("MaxTimeOffroad", 120, block=True)
+    assert not self._shutdown_at(self._unattended(mocker), UNATTENDED_START_TIME_S + 2, started_seen=True)
+
+  def test_unattended_start_then_ignition(self, mocker):
+    # e.g. Always Offroad, which never goes onroad
+    self.params.put("MaxTimeOffroad", 120, block=True)
+    pm = self._unattended(mocker)
+    pm.calculate(GOOD_VOLTAGE, True)
+    assert not self._shutdown_at(pm, MIN_ON_TIME_S + 2)
+    assert self._shutdown_at(pm, 120 * 60 + 2)
+
+  def test_attended_start_keeps_max_time_offroad(self, mocker):
+    self.params.put("MaxTimeOffroad", 120, block=True)
+    pm = self._unattended(mocker, False)
+    assert not self._shutdown_at(pm, 120 * 60 - 2)
+    assert self._shutdown_at(pm, 120 * 60 + 2)

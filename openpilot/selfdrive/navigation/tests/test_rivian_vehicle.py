@@ -63,7 +63,8 @@ def frame(rvm: str, raw: bytes) -> dict:
 
 def test_battery_and_range():
   raw = f_bytes(1, f_double(1, 78.4) + f_double(2, 101.6)) + f_bytes(2, f_float(1, -6) + f_float(2, -4.2) + f_float(3, -7.7)) + f_int(4, 2)
-  assert rv.decode_battery(raw) == {"soc": 78.4, "packKwh": 101.6, "cellAvgC": -6.0, "cellMaxC": -4.2, "cellMinC": -7.7, "coldPower": True}
+  assert rv.decode_battery(raw) == {"soc": 78.4, "capacityKwh": 101.6, "packKwh": 79.65,
+                                     "cellAvgC": -6.0, "cellMaxC": -4.2, "cellMinC": -7.7, "coldPower": True}
   assert rv.decode_range(f_int(1, 388) + f_int(2, 2) + f_int(3, 3)) == {"rangeKm": 388, "rangeThreshold": "low", "rangeColdImpact": "yes"}
   assert rv.decode_low_voltage(f_int(1, 1)) == {"lowVoltage": "normal"}
   assert rv.decode_cold_weather(f_int(1, 60) + f_int(3, 48)) == {"coldRangeKm": 48}
@@ -222,3 +223,65 @@ def test_the_live_file_has_no_location_unless_a_trip_is_running(tmp_path):
   text = open(path).read()
   assert "lat" not in text and "lon" not in text
   json.loads(text)
+
+
+def test_without_the_comma_speed_the_odometer_gives_the_distance(tmp_path):
+  log = rv.DriveLog(str(tmp_path / "d.json"))
+  log.on_odometer(29600)
+  log.on_pack_energy(100.0)
+  log.on_odometer(29612)
+  log.on_pack_energy(97.0)
+  assert log.to_app()["driveKm"] == 12.0 and log.to_app()["driveKwh"] == 3.0
+  assert log.sources() == {"speed": False, "odometer": True, "pack": True, "soc": False}
+  # the comma's speed, when it comes through, is the finer measure
+  log.add_distance(11800)
+  assert log.to_app()["driveKm"] == 11.8
+
+
+def test_without_the_pack_energy_the_charge_gives_the_energy(tmp_path):
+  log = rv.DriveLog(str(tmp_path / "d.json"))
+  # 400 km of range at 300 Wh/km with 80 % left: a 150 kWh pack
+  log.on_soc(80.0, None, 400, 300)
+  log.add_distance(20000)
+  log.on_soc(78.0, None, 390, 300)
+  assert log.pack_size_kwh == pytest.approx(150.0)
+  assert log.to_app()["driveKwh"] == 3.0
+  assert log.sources()["soc"] and not log.sources()["pack"]
+
+
+def test_the_energy_is_the_charge_used_times_the_pack_size(tmp_path):
+  # Gerry's truck, 2026-12-26: pack_energy 119.8 at 69 %, the size of the pack rather than what's left
+  log = rv.DriveLog(str(tmp_path / "d.json"))
+  state = rv.VehicleState(log)
+  state.on_vehicle(rv.decode_battery(f_bytes(1, f_double(1, 69.0) + f_double(2, 119.8))), NOW)
+  assert state.fields["packKwh"] == pytest.approx(82.66) and state.fields["capacityKwh"] == 119.8
+  state.on_vehicle(rv.decode_battery(f_bytes(1, f_double(1, 66.5) + f_double(2, 119.7))), NOW)   # the size moves a hair
+  log.add_distance(16000)
+  assert log.drive_kwh == pytest.approx(2.5 / 100 * 119.7)
+  assert log.sources() == {"speed": True, "odometer": False, "pack": False, "soc": True}
+  assert 3.0 < log.to_app()["driveKm"] / log.to_app()["driveKwh"] < 8.0   # about 3.3 mi/kWh, not 20 to 200
+
+
+def test_drives_no_rivian_could_do_are_dropped(tmp_path):
+  path = tmp_path / "drives.json"
+  # what the first build saved: energy from the pack size's wobble
+  path.write_text(json.dumps({"done": [{"km": 40.0, "kwh": 0.11}, {"km": 30.0, "kwh": 9.0}],
+                              "current": {"km": 15.0, "kwh": 0.4}}))
+  assert rv.DriveLog(str(path)).done == [{"km": 30.0, "kwh": 9.0}]
+
+
+def test_the_bridge_logs_the_drive_once_a_minute(tmp_path):
+  from openpilot.selfdrive.navigation import rivian_bridge as rb
+  logs = []
+  mono = [0.0]
+  vehicle = rv.VehicleState(rv.DriveLog(str(tmp_path / "d.json")))
+  vehicle.write = lambda now, path=None, force=False: True
+  b = rb.Bridge({"user_session_token": "t", "vehicle_id": "V"}, None, lambda e, **kw: logs.append((e, kw)),
+                rb.StatusFile(str(tmp_path / "s.json")), clock=lambda: mono[0], vehicle=vehicle, speed=lambda: 10.0)
+  for t in range(125):
+    mono[0] = float(t)
+    b.tick_vehicle()
+  drive = [kw for e, kw in logs if e == "rivian_bridge.drive"]
+  assert len(drive) == 3
+  assert drive[-1]["km"] == 1.2 and drive[-1]["speed"] and not drive[-1]["odometer"]
+  assert set(drive[-1]) == {"km", "kwh", "kept", "speed", "odometer", "pack", "soc"}

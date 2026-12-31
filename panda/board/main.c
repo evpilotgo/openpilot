@@ -387,11 +387,8 @@ int main(void) {
         delay((MAX_LED_FADE - fade) >> 4);
       }
     } else {
-      if ((hw_type == HW_TYPE_CUATRO) && !current_board->read_som_gpio()) {
-        assert_fatal(safety_setup.current_safety_mode == SAFETY_SILENT, "Error: Entering low power mode while not in SAFETY_SILENT. Hanging\n");
-        enter_stop_mode(); // deep sleep, wakes on CAN or SBU activity
-        assert_fatal(false, "Error: enter_stop_mode returned after system reset. Hanging\n");
-      }
+      // no stop mode with the SOM off: a parked car's CAN activity wakes it by a reset, and that boots the SOM.
+      // stay awake in power save instead (~0.2 W more), and let bootkick_tick boot the SOM on ignition
       // cppcheck-suppress misra-c2012-17.3 ; CMSIS __WFI macro expands to inline asm
       __WFI();
       SCB->SCR &= ~SCB_SCR_SLEEPDEEP_Msk;
