@@ -174,10 +174,10 @@ class TestTurnCooldown(OpenpilotTestCase):
   """A blinker back on soon after a completed turn gets no second turn desire (route 2e5e/00000057, 488.5 s)."""
 
   @staticmethod
-  def _run(dh, frames, **cs):
+  def _run(dh, frames, vEgo=7., **cs):
     out = []
     for _ in range(frames):
-      dh.update(DummyCarState(vEgo=7., **cs), True, 0., left_edge_detected=False, right_edge_detected=False)
+      dh.update(DummyCarState(vEgo=vEgo, **cs), True, 0., left_edge_detected=False, right_edge_detected=False)
       out.append(dh.desire)
     return out
 
@@ -221,3 +221,31 @@ class TestTurnCooldown(OpenpilotTestCase):
     dh = DesireHelper()
     out = self._turn_right(dh)
     assert all(d == log.Desire.turnRight for d in out)
+
+  def test_other_side_turns_during_the_cooldown(self, set_lane_turn_params):
+    dh = DesireHelper()
+    self._turn_right(dh)
+    self._run(dh, 20)
+    assert self._run(dh, 5, leftBlinker=True)[-1] == log.Desire.turnLeft
+
+  def test_same_side_turns_during_the_cooldown_after_slowing_down(self, set_lane_turn_params):
+    # c17ea97dc5472650/00000076 49.3 s: signalled at 2 mph, 4.7 s after the first turn
+    dh = DesireHelper()
+    self._turn_right(dh)
+    self._run(dh, 94)
+    assert self._run(dh, 5, vEgo=1., rightBlinker=True)[-1] == log.Desire.turnRight
+
+  def test_suppressed_signal_turns_once_the_truck_slows_down(self, set_lane_turn_params):
+    dh = DesireHelper()
+    self._turn_right(dh)
+    self._run(dh, 60)
+    assert self._run(dh, 5, rightBlinker=True)[-1] == log.Desire.none
+    assert self._run(dh, 5, vEgo=4., rightBlinker=True, steeringAngleDeg=-60.)[-1] == log.Desire.none  # wheel still turned
+    assert self._run(dh, 5, vEgo=4., rightBlinker=True)[-1] == log.Desire.turnRight
+
+  def test_blinker_flicker_after_a_slow_turn_gets_no_turn_desire(self, set_lane_turn_params):
+    dh = DesireHelper()
+    self._turn_right(dh)
+    self._run(dh, 10, vEgo=3.)
+    out = self._run(dh, 20, vEgo=3., rightBlinker=True)  # 0.5 to 1.5 s after the turn
+    assert all(d == log.Desire.none for d in out)

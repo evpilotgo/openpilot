@@ -31,10 +31,15 @@ TURN_STARTED_ANGLE = 150.                       # deg, a wheel this far is a rea
 TURN_HEADING_STEER_RATIO = 15.2                 # kinematic heading estimate (R1), a rough latch only
 TURN_HEADING_WHEELBASE = 3.45                   # m
 # After a completed turn (started latch tripped, then the blinker went off), a blinker
-# that comes back on within TURN_COOLDOWN gets no turn desire for that whole blinker
-# episode: route 2e5e/00000057 488.5 s, blinker back on 1.5 s after a right turn sent
-# the truck toward the next side street. Lane changes are unaffected.
+# that comes back on for the same side within TURN_COOLDOWN gets no turn desire: route
+# 2e5e/00000057 488.5 s, blinker back on 1.5 s after a right turn sent the truck toward
+# the next side street at 18 mph. Lane changes are unaffected.
+# It does get one once the truck has slowed down for another turn, wheel near centre:
+# on c17ea97dc5472650/00000076 49.3 s a left signalled at 2 mph, 4.7 s after a left, was
+# ignored and the model turned right.
 TURN_COOLDOWN = 5.                              # s
+TURN_COOLDOWN_MIN = 2.                          # s, no second turn desire this soon, also when slow
+TURN_COOLDOWN_SLOW_SPEED = 10 * CV.MPH_TO_MS
 
 TURN_DESIRES = {
   TurnDirection.none: log.Desire.none,
@@ -60,6 +65,7 @@ class DesireHelper:
     self.turn_heading = 0.0  # rad turned toward the signalled side since the turn desire came on
     self.turn_cooldown = 0.0  # s left in which a new blinker gets no turn desire
     self.turn_suppressed = False  # this blinker episode came on during the cooldown
+    self.last_turn_direction = TurnDirection.none  # side of the last turn that started
     self.prev_turn_signalled = False
 
   @staticmethod
@@ -85,8 +91,11 @@ class DesireHelper:
     turn_signalled = self.lane_turn_direction != TurnDirection.none
     if not turn_signalled:
       self.turn_suppressed = False
-    elif not self.prev_turn_signalled and self.turn_cooldown > 0.:
+    elif not self.prev_turn_signalled and self.turn_cooldown > 0. and self.lane_turn_direction == self.last_turn_direction:
       self.turn_suppressed = True
+    slowed_for_turn = v_ego < TURN_COOLDOWN_SLOW_SPEED and abs(carstate.steeringAngleDeg) < TURN_REPULSE_MAX_ANGLE
+    if slowed_for_turn and self.turn_cooldown <= TURN_COOLDOWN - TURN_COOLDOWN_MIN:
+      self.turn_suppressed = False
     self.prev_turn_signalled = turn_signalled
     if self.turn_suppressed:
       self.lane_turn_direction = TurnDirection.none
@@ -147,6 +156,7 @@ class DesireHelper:
       self.turn_heading += turn_sign * yaw_rate * DT_MDL
       if self.turn_heading > TURN_STARTED_HEADING or abs(carstate.steeringAngleDeg) > TURN_STARTED_ANGLE:
         self.turn_started = True
+        self.last_turn_direction = self.lane_turn_direction
       before_turn = not self.turn_started and abs(carstate.steeringAngleDeg) < TURN_REPULSE_MAX_ANGLE
       if self.turn_frames >= min(self.turn_repulse, TURN_REPULSE_INTERVAL) and before_turn:
         self.turn_frames = 0
