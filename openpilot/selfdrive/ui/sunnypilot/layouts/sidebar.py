@@ -108,7 +108,7 @@ class SidebarSP:
 
   def _get_home_icon(self, default_img: rl.Texture) -> tuple[rl.Texture, rl.Vector2, float]:
     default_pos = rl.Vector2(HOME_BTN.x, HOME_BTN.y)
-    state = ui_state.chestnut_state
+    state = ui_state.big_model_icon_state
     if state == ChestnutState.DISCONNECTED:
       return default_img, default_pos, 1.0
 

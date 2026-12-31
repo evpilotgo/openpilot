@@ -39,6 +39,36 @@ def test_the_ui_counts_a_jetlink_cable_as_no_chestnut():
   assert 'jetlink_adapter.link_on()' in src[start:src.index('\n\n', start)]
 
 
+def test_the_big_model_icon_follows_jetlink():
+  """Green while the big model on the Jetlink host drives, orange once it has handed back, nothing before it joins."""
+  from types import SimpleNamespace as N
+  from openpilot.selfdrive.ui.ui_state import ChestnutState as S, UIState
+
+  model = N(big=False)
+  sm = type('SM', (dict,), {'alive': {'modelV2': True}})(modelV2=model)
+  ui = N(started=True, chestnut_present=False, chestnut_state=S.DISCONNECTED, jetlink_state=S.DISCONNECTED, sm=sm,
+         received_since_started=lambda _: ui.seen, seen=True)
+
+  def icon(**kw):
+    for k, v in kw.items():
+      setattr(model if k == 'big' else ui, k, v)
+    UIState._update_jetlink_state(ui)
+    return UIState.big_model_icon_state.fget(ui)
+
+  assert icon() == S.DISCONNECTED               # the small model, Jetlink hasn't joined
+  assert icon(big=True) == S.ACTIVE
+  assert icon(big=False) == S.FAILED            # handed back
+  assert icon() == S.FAILED
+  assert icon(big=True) == S.ACTIVE             # joined again
+  sm.alive['modelV2'] = False
+  assert icon() == S.FAILED                     # modeld is gone
+  sm.alive['modelV2'] = True
+  assert icon(started=False) == S.DISCONNECTED  # the drive is over
+  assert icon(started=True, seen=False) == S.DISCONNECTED  # the last drive's frame doesn't count
+  for state in S:                               # with a chestnut, only the chestnut's own state
+    assert icon(seen=True, chestnut_present=True, chestnut_state=state) == state
+
+
 def test_the_fallback(tmp_path, monkeypatch):
   monkeypatch.setenv('PARAMS_ROOT', str(tmp_path))  # link_on() reads the setting from this test's own store
   assert check_fallback(jetlink_adapter._NoJetlink('jetlink is missing'), HOOKS, link_on=jetlink_adapter.link_on) == []

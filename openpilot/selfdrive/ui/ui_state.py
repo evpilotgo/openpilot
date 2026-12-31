@@ -112,6 +112,7 @@ class UIState(UIStateSP):
     self.usb_disconnected_ts: float | None = None
     self.usb_unknown: bool = False
     self.chestnut_state = ChestnutState.DISCONNECTED
+    self.jetlink_state = ChestnutState.DISCONNECTED
     self.started: bool = False
     self.ignition: bool = False
     self.recording_audio: bool = False
@@ -163,6 +164,7 @@ class UIState(UIStateSP):
     self._update_state()
     self._update_status()
     self._update_chestnut_state()
+    self._update_jetlink_state()
     device.update()
     UIStateSP.update(self)
 
@@ -257,6 +259,21 @@ class UIState(UIStateSP):
       self.chestnut_state = ChestnutState.FAILED
     else:
       self.chestnut_state = ChestnutState.ACTIVE
+
+  def _update_jetlink_state(self) -> None:
+    """The big model on a Jetlink host, for the big model icon: ACTIVE while it drives, FAILED once it has handed back to
+    the small model, until it drives again. Without a chestnut, only Jetlink sets modelV2.big. Kept apart from
+    chestnut_state, which the model settings read."""
+    if not self.started or self.chestnut_present:
+      self.jetlink_state = ChestnutState.DISCONNECTED
+    elif self.received_since_started("modelV2") and self.sm.alive["modelV2"] and self.sm["modelV2"].big:
+      self.jetlink_state = ChestnutState.ACTIVE
+    elif self.jetlink_state != ChestnutState.DISCONNECTED:
+      self.jetlink_state = ChestnutState.FAILED
+
+  @property
+  def big_model_icon_state(self) -> ChestnutState:
+    return self.chestnut_state if self.jetlink_state == ChestnutState.DISCONNECTED else self.jetlink_state
 
   def update_params(self) -> None:
     # For slower operations
