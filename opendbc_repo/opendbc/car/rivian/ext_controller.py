@@ -23,6 +23,11 @@ EPAS_FW_RATE_MARGIN  = 0.94
 # final per-frame cap inside panda's jerk limit
 PANDA_STEP_MARGIN = 0.9
 
+# How far ahead the lat-accel limit looks while speeding up. With 1 s, aEgo's noise moved the limit by 30 deg in slow
+# turns and the command with it (286-296 deg at 10 Hz), which shook the wheel until it looked like a driver's hands and
+# dropped to torque mid-turn (c17ea97dc5472650/00000071 at 1:24)
+LAT_ACCEL_LOOKAHEAD_T = 0.3
+
 MIN_TORQUE_FRAMES = 50
 HANDOFF_EXIT_DEG = 15.0       # hand back to angle when the wheel is within this of the commanded angle
 UNWIND_HANDOFF_RATE = 40.0    # max wheel speed in deg/s to hand back to angle
@@ -213,7 +218,7 @@ class ExternalController:
     apply_angle = desired_angle
 
     # use future v_ego so the jerk limit ramps the angle down before the lat-accel envelope shrinks
-    v_lookahead = max(CS.out.vEgoRaw + max(CS.out.aEgo, 0.0), 1.0)
+    v_lookahead = max(CS.out.vEgoRaw + max(CS.out.aEgo, 0.0) * LAT_ACCEL_LOOKAHEAD_T, 1.0)
     apply_angle = apply_steer_angle_limits_vm(apply_angle, self.apply_angle_last, v_lookahead,
                                               CS.out.steeringAngleDeg, self.angle_active, CCP, self.VM_safety)
 
