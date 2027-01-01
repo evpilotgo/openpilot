@@ -3,7 +3,7 @@ from opendbc.can import CANPacker
 from opendbc.car import Bus, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarControllerBase
-from opendbc.car.rivian.ext_controller import ExternalController, get_safety_CP  # noqa: F401
+from opendbc.car.rivian.ext_controller import ExternalController, get_safety_CP, get_steer_max  # noqa: F401  # get_safety_CP for the safety tests
 from opendbc.car.rivian.riviancan import create_angle_steering, create_lka_steering, create_longitudinal, create_wheel_touch, create_adas_status, \
                                          create_acm_status
 from opendbc.car.rivian.values import CarControllerParams, RivianFlags
@@ -14,6 +14,7 @@ GearShifter = structs.CarState.GearShifter
 
 ACM_ENGAGE_TIMEOUT_FRAMES = 50  # the stock ACM takes an ACC press within ~30 ms, after 0.5 s it declined
 ACM_MIN_ENGAGE_SPEED = 20 * CV.MPH_TO_MS  # the ACM refuses ACC below this without a lead
+
 
 class CarController(CarControllerBase, MadsCarController):
   def __init__(self, dbc_names, CP, CP_SP):
@@ -47,15 +48,10 @@ class CarController(CarControllerBase, MadsCarController):
     actuators = CC.actuators
     can_sends = []
 
-    apply_torque = 0
-    steer_max = round(float(np.interp(CS.out.vEgoRaw, CarControllerParams.STEER_MAX_LOOKUP[0],
-                                      CarControllerParams.STEER_MAX_LOOKUP[1])))
-
     self.erc.update(CS, self.mads.lat_active, actuators)
-    apply_torque = self.erc.apply_torque_last
+    self.apply_torque_last = apply_torque = self.erc.apply_torque_last
 
     # send steering command, torque is 0 and toi_act_cmd low during a blip
-    self.apply_torque_last = apply_torque
     can_sends.append(create_lka_steering(self.packer, self.frame, CS.acm_lka_hba_cmd, apply_torque, CC.enabled, self.erc.toi_act_cmd, self.mads))
 
     can_sends.append(create_angle_steering(self.packer, self.frame, self.erc.apply_angle_last, self.erc.angle_active))
@@ -100,7 +96,7 @@ class CarController(CarControllerBase, MadsCarController):
         can_sends.append(create_adas_status(self.packer, msg, interface_status))
 
     new_actuators = actuators.as_builder()
-    new_actuators.torque = apply_torque / steer_max
+    new_actuators.torque = apply_torque / get_steer_max(CS.out.vEgoRaw)
     new_actuators.torqueOutputCan = apply_torque
     new_actuators.steeringAngleDeg = self.erc.apply_angle_last
 

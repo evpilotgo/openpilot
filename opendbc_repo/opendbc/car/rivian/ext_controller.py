@@ -51,6 +51,28 @@ ASSIST_YIELD_MAX_SPEED = 9.0     # m/s, ~20 mph, turns only
 ASSIST_YIELD_MIN_ANGLE_DEG = 30.0
 
 
+# the wheel between the driver's hands and the torsion bar, for the driver torque observer
+WHEEL_INERTIA = 0.0205    # kg*m^2
+WHEEL_STIFFNESS = 51.0    # Nm/rad
+WHEEL_DAMPING = 0.156     # Nm/(rad/s)
+WHEEL_FRICTION = 0.141    # Nm, tanh-blended over WHEEL_FRICTION_RATE
+WHEEL_FRICTION_RATE = 0.0066  # rad/s
+WHEEL_SUBSTEPS = 10
+
+
+def _clip(x, lo, hi):
+  # np.clip for plain numbers, a few us faster, and there are several in each 100 Hz step
+  return min(max(x, lo), hi)
+
+
+def get_steer_max(v_ego: float) -> int:
+  return round(float(np.interp(v_ego, *CCP.STEER_MAX_LOOKUP)))
+
+
+def _epas_max_angle(v_ego: float) -> float:
+  return float(np.interp(v_ego, EPAS_FW_MAX_ANGLE_BP, EPAS_FW_MAX_ANGLE_V)) * EPAS_FW_ANGLE_MARGIN
+
+
 class _RateBudget:
   # sliding-window budget for the EPAS rate limit; history is CAN-quantized to 0.1 deg
   WINDOW_USER_FRAMES = 16
@@ -62,9 +84,10 @@ class _RateBudget:
   def push(self, sent_angle: float) -> None:
     self.history.append(round(sent_angle * 10) / 10)
 
-  def bounds(self, threshold_dps: float, margin: float):
+  def bounds(self, v_ego: float) -> tuple[float, float]:
+    threshold_dps = float(np.interp(v_ego, EPAS_FW_RATE_BP, EPAS_FW_RATE_V)) * 100.0
     cmd_oldest = self.history[0]
-    budget = threshold_dps * self.WINDOW_TIME_S * margin
+    budget = threshold_dps * self.WINDOW_TIME_S * EPAS_FW_RATE_MARGIN
     return cmd_oldest - budget, cmd_oldest + budget
 
 
@@ -115,14 +138,13 @@ class ExternalController:
     self._update_torque(CS, actuators, desired_angle)
 
   def _update_wheel_touched(self, wheel_touched, wheel_touched_min_count):
-    self.wheel_touch_cnt += 1 if wheel_touched else -1
-    self.wheel_touch_cnt = int(np.clip(self.wheel_touch_cnt, 0, wheel_touched_min_count * 2 + 1))
+    self.wheel_touch_cnt = _clip(self.wheel_touch_cnt + (1 if wheel_touched else -1), 0, wheel_touched_min_count * 2 + 1)
     return self.wheel_touch_cnt > wheel_touched_min_count
 
   def _update_torsion(self, torque, torque_threshold, torsion_min_count):
     abs_torque = abs(torque)
-    self.torsion_cnt += max(1, math.ceil(abs_torque / torque_threshold)) if abs_torque > torque_threshold else -1
-    self.torsion_cnt = int(np.clip(self.torsion_cnt, 0, torsion_min_count * 2 + 1))
+    step = math.ceil(abs_torque / torque_threshold) if abs_torque > torque_threshold else -1
+    self.torsion_cnt = _clip(self.torsion_cnt + step, 0, torsion_min_count * 2 + 1)
     return self.torsion_cnt > torsion_min_count
 
   def _update_torsion_presence(self, torque):
@@ -136,24 +158,19 @@ class ExternalController:
 
   def _update_driver_torque(self, CS):
     # EPAS angle control itself loads the torsion bar, model the wheel's reaction and subtract it
-    inertia = 0.0205    # kg*m^2
-    stiffness = 51.0    # Nm/rad
-    damping = 0.156     # Nm/(rad/s)
-    friction = 0.141    # Nm, tanh-blended over 0.0066 rad/s
-    substeps = 10
-
     column_angle = math.radians(CS.out.steeringAngleDeg)
     if self.wheel_angle is None:
       self.wheel_angle = self.column_angle_last = column_angle
-    h = 0.01 / substeps
-    for i in range(substeps):
-      c = self.column_angle_last + (column_angle - self.column_angle_last) * (i + 1) / substeps
-      bar_torque = stiffness * (self.wheel_angle - c)
-      accel = (-bar_torque - damping * self.wheel_rate - friction * math.tanh(self.wheel_rate / 0.0066)) / inertia
+    h = 0.01 / WHEEL_SUBSTEPS
+    for i in range(WHEEL_SUBSTEPS):
+      c = self.column_angle_last + (column_angle - self.column_angle_last) * (i + 1) / WHEEL_SUBSTEPS
+      bar_torque = WHEEL_STIFFNESS * (self.wheel_angle - c)
+      friction = WHEEL_FRICTION * math.tanh(self.wheel_rate / WHEEL_FRICTION_RATE)
+      accel = (-bar_torque - WHEEL_DAMPING * self.wheel_rate - friction) / WHEEL_INERTIA
       self.wheel_rate += accel * h
       self.wheel_angle += self.wheel_rate * h
     self.column_angle_last = column_angle
-    return CS.out.steeringTorque - stiffness * (self.wheel_angle - column_angle)
+    return CS.out.steeringTorque - WHEEL_STIFFNESS * (self.wheel_angle - column_angle)
 
   def _update_hands_on(self, CS):
     # hands-on if any of: capacitive sensor, EPAS-side level, or torsion bar
@@ -189,56 +206,47 @@ class ExternalController:
     elif not self.lat_active_last and not (epas_ready and not CS.out.steeringPressed and self._angle_handoff_ok(CS, gap)):
       self.torque_active = True
     # hand back to angle once hands off and the wheel is settled near the commanded angle
-    elif self.torque_active and self.torque_active_frames >= MIN_TORQUE_FRAMES and self.hands_off_frames >= HANDS_OFF_EXIT_FRAMES and epas_ready:
-      if self._angle_handoff_ok(CS, gap):
-        self.torque_active = False
+    elif (self.torque_active and self.torque_active_frames >= MIN_TORQUE_FRAMES and self.hands_off_frames >= HANDS_OFF_EXIT_FRAMES and
+          epas_ready and self._angle_handoff_ok(CS, gap)):
+      self.torque_active = False
 
     # count consecutive frames we are trying to steer on angle but the EPAS EAC is not active
-    if lat_active and not self.torque_active and not eac_active:
-      self.eac_dead_frames += 1
-    else:
-      self.eac_dead_frames = 0
+    self.eac_dead_frames = self.eac_dead_frames + 1 if lat_active and not self.torque_active and not eac_active else 0
 
     self.lat_active_last = lat_active
 
   def _angle_handoff_ok(self, CS, gap: float) -> bool:
     """Wheel settled near the commanded angle, inside every limit angle control would have to respect."""
-    fw_max = float(np.interp(CS.out.vEgoRaw, EPAS_FW_MAX_ANGLE_BP, EPAS_FW_MAX_ANGLE_V)) * EPAS_FW_ANGLE_MARGIN
     # no handoff to an angle the ISO lat-accel envelope won't let us command, panda would block it
     iso_max = get_max_angle_vm(max(CS.out.vEgoRaw, 1.0), self.VM_safety, CCP)
-    in_envelope = abs(CS.out.steeringAngleDeg) < min(fw_max, HANDOFF_MAX_ANGLE_DEG, iso_max)
+    in_envelope = abs(CS.out.steeringAngleDeg) < min(_epas_max_angle(CS.out.vEgoRaw), HANDOFF_MAX_ANGLE_DEG, iso_max)
     # only once the wheel motion fits the EPAS rate budget
-    thr_dps = float(np.interp(CS.out.vEgoRaw, EPAS_FW_RATE_BP, EPAS_FW_RATE_V)) * 100.0
-    lo, hi = self.rate_budget.bounds(thr_dps, EPAS_FW_RATE_MARGIN)
+    lo, hi = self.rate_budget.bounds(CS.out.vEgoRaw)
     rate_settled = lo <= CS.out.steeringAngleDeg <= hi and abs(CS.out.steeringRateDeg) < UNWIND_HANDOFF_RATE
     return in_envelope and rate_settled and gap < HANDOFF_EXIT_DEG
 
   def _update_angle(self, CS, lat_active: bool, desired_angle: float):
     self.angle_active = lat_active and not self.torque_active
 
-    apply_angle = desired_angle
-
     # use future v_ego so the jerk limit ramps the angle down before the lat-accel envelope shrinks
     lookahead_t = float(np.interp(abs(desired_angle), LAT_ACCEL_LOOKAHEAD_BP, LAT_ACCEL_LOOKAHEAD_V))
     v_lookahead = max(CS.out.vEgoRaw + max(CS.out.aEgo, 0.0) * lookahead_t, 1.0)
-    apply_angle = apply_steer_angle_limits_vm(apply_angle, self.apply_angle_last, v_lookahead,
+    apply_angle = apply_steer_angle_limits_vm(desired_angle, self.apply_angle_last, v_lookahead,
                                               CS.out.steeringAngleDeg, self.angle_active, CCP, self.VM_safety)
 
     if self.angle_active:
       # EPAS absolute envelope
-      fw_max = float(np.interp(CS.out.vEgoRaw, EPAS_FW_MAX_ANGLE_BP, EPAS_FW_MAX_ANGLE_V)) * EPAS_FW_ANGLE_MARGIN
-      apply_angle = float(np.clip(apply_angle, -fw_max, fw_max))
+      fw_max = _epas_max_angle(CS.out.vEgoRaw)
+      apply_angle = _clip(apply_angle, -fw_max, fw_max)
 
       # EPAS windowed rate budget
-      thr_dps = float(np.interp(CS.out.vEgoRaw, EPAS_FW_RATE_BP, EPAS_FW_RATE_V)) * 100.0
-      lo, hi = self.rate_budget.bounds(thr_dps, EPAS_FW_RATE_MARGIN)
-      apply_angle = float(np.clip(apply_angle, lo, hi))
+      apply_angle = _clip(apply_angle, *self.rate_budget.bounds(CS.out.vEgoRaw))
 
       # panda's per-frame jerk limit
       step = get_max_angle_delta_vm(max(CS.out.vEgoRaw, 1.0), self.VM_safety, CCP) * PANDA_STEP_MARGIN
-      apply_angle = float(np.clip(apply_angle, self.apply_angle_last - step, self.apply_angle_last + step))
+      apply_angle = _clip(apply_angle, self.apply_angle_last - step, self.apply_angle_last + step)
 
-    self.apply_angle_last = apply_angle
+    self.apply_angle_last = float(apply_angle)
     self.rate_budget.push(apply_angle)
 
   @staticmethod
@@ -258,8 +266,7 @@ class ExternalController:
       self.toi_angle_limit_counter = 0
       return
 
-    v_ego = CS.out.vEgoRaw
-    steer_max = round(float(np.interp(v_ego, CCP.STEER_MAX_LOOKUP[0], CCP.STEER_MAX_LOOKUP[1])))
+    steer_max = get_steer_max(CS.out.vEgoRaw)
     new_torque = int(round(float(actuators.torque) * steer_max))
     # don't pull the wheel back against a driver tightening the turn, fade to 0 through the rate limiter
     if self._driver_assisting_turn(CS, desired_angle) and new_torque * CS.out.steeringAngleDeg < 0:
@@ -271,8 +278,5 @@ class ExternalController:
     self.toi_angle_limit_counter, toi_act = common_fault_avoidance(
       abs(CS.out.steeringAngleDeg) >= TOI_MAX_ANGLE_DEG, self.torque_active,
       self.toi_angle_limit_counter, TOI_MAX_ANGLE_FRAMES, TOI_BLIP_FRAMES)
-    if not toi_act:
-      apply_torque = 0
-
     self.toi_act_cmd = toi_act
-    self.apply_torque_last = apply_torque
+    self.apply_torque_last = apply_torque if toi_act else 0

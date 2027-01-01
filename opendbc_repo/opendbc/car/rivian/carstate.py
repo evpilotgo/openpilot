@@ -56,14 +56,14 @@ class CarState(CarStateBase, CarStateExt):
     ret.steeringTorque = cp.vl["EPAS_SystemStatus"]["EPAS_TorsionBarTorque"]
     ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > 1.0, 5)
 
-    ret.steerFaultTemporary = cp.vl["EPAS_AdasStatus"]["EPAS_EacErrorCode"] != 0 or cp.vl["EPAS_SystemStatus"]["H_CAN_EPSS_ToiFlt"] != 0
-
-    eac_status = cp.vl["EPAS_AdasStatus"]["EPAS_EacStatus"]
-    ret.steerFaultPermanent = eac_status == 4
+    self.eac_status = int(cp.vl["EPAS_AdasStatus"]["EPAS_EacStatus"])
+    self.eac_error_code = int(cp.vl["EPAS_AdasStatus"]["EPAS_EacErrorCode"])
+    self.hands_on_level = int(cp.vl["EPAS_SystemStatus"]["EPAS_HandsOnLevel"])
+    ret.steerFaultPermanent = self.eac_status == 4
     # stock ACM shows EAC errors when inactive, only fault when EAC is active
-    ret.steerFaultTemporary = eac_status == 2 and ret.steerFaultTemporary
+    ret.steerFaultTemporary = self.eac_status == 2 and (self.eac_error_code != 0 or cp.vl["EPAS_SystemStatus"]["H_CAN_EPSS_ToiFlt"] != 0)
     # EPAS reports a dedicated error when the driver overrides the angle steering request
-    ret.steeringDisengage = eac_status == 2 and cp.vl["EPAS_AdasStatus"]["EPAS_EacErrorCode"] == 12  # EPAS_Hands_On_Detn_Err
+    ret.steeringDisengage = self.eac_status == 2 and self.eac_error_code == 12  # EPAS_Hands_On_Detn_Err
 
     # Cruise state
     ret.cruiseState.enabled = cp_cam.vl["ACM_Status"]["ACM_FeatureStatus"] == 1
@@ -129,9 +129,6 @@ class CarState(CarStateBase, CarStateExt):
     self.vdm_adas_status = [dict(zip(adas_status_msgs, vals, strict=True)) for vals in zip(*adas_status_msgs.values(), strict=True)]
 
     self.acm_fault_supervisor_state = int(cp_cam.vl["ACM_Status"]["ACM_FaultSupervisorState"])
-    self.eac_error_code = int(cp.vl["EPAS_AdasStatus"]["EPAS_EacErrorCode"])
-    self.eac_status = int(cp.vl["EPAS_AdasStatus"]["EPAS_EacStatus"])
-    self.hands_on_level = int(cp.vl["EPAS_SystemStatus"]["EPAS_HandsOnLevel"])
 
     CarStateExt.update_ext(self, ret, can_parsers)
     ret_sp.speedLimit = CarStateExt.update_speed_limit(self, ret, cp_adas)
