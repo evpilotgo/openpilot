@@ -60,6 +60,7 @@ class Controls(ControlsExt):
     self.desired_curvature = 0.0
     self.offtrack_gain = 0.0
     self.lane_turn_gain = LaneTurnGain()
+    self.plan_curvature: float | None = None  # of the latest modelV2
     self.lane_guard = LaneGuard(TUNES.get(self.CP.brand, STOCK))
     self.lane_guard_enabled = self.left_hand_traffic = False
 
@@ -159,10 +160,13 @@ class Controls(ControlsExt):
     pid_accel_limits = self.CI.get_pid_accel_limits(self.CP, self.CP_SP, CS.vEgo, CS.vCruise * CV.KPH_TO_MS)
     actuators.accel = float(self.LoC.update(CC.longActive, CS, long_plan.aTarget, long_plan.shouldStop, pid_accel_limits))
 
-    # Steering PID loop and lateral MPC
-    # Reset desired curvature to current to avoid violating the limits on engage
     if self.sm.frame % int(1. / DT_CTRL) == 0:
       self.update_params_1hz()
+    if self.sm.updated['modelV2']:
+      self.plan_curvature = plan_curvature(list(model_v2.orientationRate.t), list(model_v2.orientationRate.z), list(model_v2.velocity.x))
+
+    # Steering PID loop and lateral MPC
+    # Reset desired curvature to current to avoid violating the limits on engage
     lane_guard_curvature = self.lane_guard.update(CS.vEgo, model_v2, self.lane_guard_enabled and CC.latActive,
                                                   CS.leftBlinker or CS.rightBlinker, self.left_hand_traffic,
                                                   driver_steering=CS.steeringPressed)
@@ -172,9 +176,8 @@ class Controls(ControlsExt):
       new_desired_curvature = model_v2.action.desiredCurvature + lane_guard_curvature if CC.latActive else self.curvature
     if CC.latActive:
       lane_turn_direction = self.sm['modelDataV2SP'].laneTurnDirection if self.sm.alive['modelDataV2SP'] else None
-      plan_k = plan_curvature(list(model_v2.orientationRate.t), list(model_v2.orientationRate.z), list(model_v2.velocity.x))
       new_desired_curvature = self.lane_turn_gain.update(new_desired_curvature, CS.vEgo, lane_turn_direction,
-                                                         not self.sm.valid['lateralManeuverPlan'], plan_k)
+                                                         not self.sm.valid['lateralManeuverPlan'], self.plan_curvature)
       new_desired_curvature = offtrack_curvature(new_desired_curvature, self.CP.wheelbase, self.offtrack_gain)
     else:
       self.lane_turn_gain.reset()

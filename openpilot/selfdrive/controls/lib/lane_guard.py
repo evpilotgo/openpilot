@@ -139,11 +139,17 @@ def _curve(line) -> Curve:
   return np.array(line.x), np.array(line.y)
 
 
+# the x^2 term of a least squares parabola through equally spaced points 1 apart is a fixed weighted sum of them
+CURVE_POINTS = 10
+_U = np.arange(CURVE_POINTS) - (CURVE_POINTS - 1) / 2
+CURVE_WEIGHTS = (_U ** 2 - np.mean(_U ** 2)) / np.sum((_U ** 2 - np.mean(_U ** 2)) ** 2)
+
+
 def get_lane_curvature(v_ego: float, lines: list[Curve]) -> float:
   # curvature of the mean of the lines, positive to the right like desiredCurvature
-  xs = np.linspace(5.0, max(30.0, LANE_CURVE_T * v_ego), 10)
-  center = np.mean([np.interp(xs, x, y) for x, y in lines], axis=0)
-  return 2 * np.polyfit(xs, center, 2)[0]
+  xs, step = np.linspace(5.0, max(30.0, LANE_CURVE_T * v_ego), CURVE_POINTS, retstep=True)
+  center = sum(np.interp(xs, x, y) for x, y in lines) / len(lines)
+  return float(2 * CURVE_WEIGHTS @ center / step ** 2)
 
 
 def get_lane_guard_curvature(v_ego: float, road: Road, line_valid: list[bool], left_hand_traffic: bool = False,

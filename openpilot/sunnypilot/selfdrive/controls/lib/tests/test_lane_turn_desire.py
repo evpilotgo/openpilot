@@ -4,9 +4,10 @@ from openpilot.common.parameterized import parameterized
 from openpilot.common.test import OpenpilotTestCase
 
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, LaneChangeState, LaneChangeDirection, TURN_COOLDOWN
+from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, LaneChangeState, LaneChangeDirection
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire import LaneTurnController, LANE_CHANGE_SPEED_MIN
 from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AutoLaneChangeMode
+from openpilot.sunnypilot.selfdrive.controls.lib.turn_desire import TURN_COOLDOWN
 
 
 TurnDirection = custom.ModelDataV2SP.TurnDirection
@@ -184,7 +185,7 @@ class TestTurnCooldown(OpenpilotTestCase):
   def _turn_right(self, dh):
     self._run(dh, 10, rightBlinker=True)
     out = self._run(dh, 40, rightBlinker=True, steeringAngleDeg=-200.)  # a real turn trips the started latch
-    assert dh.turn_started
+    assert dh.turn_desire.started
     return out
 
   def test_blinker_back_on_right_after_a_turn_gets_no_turn_desire(self, set_lane_turn_params):
@@ -213,7 +214,7 @@ class TestTurnCooldown(OpenpilotTestCase):
   def test_no_cooldown_without_a_completed_turn(self, set_lane_turn_params):
     dh = DesireHelper()
     self._run(dh, 40, rightBlinker=True, steeringAngleDeg=-60.)  # lining up only
-    assert not dh.turn_started
+    assert not dh.turn_desire.started
     self._run(dh, 20)
     assert self._run(dh, 5, rightBlinker=True)[-1] == log.Desire.turnRight
 

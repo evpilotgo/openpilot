@@ -66,25 +66,22 @@ def turn_sign(turn_direction) -> float:
 
 class LaneTurnGain:
   def __init__(self):
+    self.reset()
+
+  def reset(self):
+    self.plan_k: float | None = None  # low-passed plan curvature
+    self._start_turn(0.0)
+
+  def _start_turn(self, direction: float):
+    self.direction = direction  # sign of the turn being blended, held while blending out, 0 for none
     self.blend = 0.0
-    self.direction = 0.0  # sign of the turn being blended, held while blending out
-    self.plan_k = None    # low-passed plan curvature
     self.peak = 0.0       # tightest action curvature (into the turn) in this turn
     self.exit = 0.0       # 0 -> 1 as following fades out at the turn exit
 
-  def reset(self):
-    self.blend = 0.0
-    self.direction = 0.0
-    self.plan_k = None
-    self.peak = 0.0
-    self.exit = 0.0
-
   def _smooth_plan(self, plan_k: float | None) -> float | None:
-    if plan_k is None:
-      return self.plan_k
     if self.plan_k is None:
       self.plan_k = plan_k
-    else:
+    elif plan_k is not None:
       self.plan_k += DT_CTRL / (TURN_PLAN_SMOOTH_TAU + DT_CTRL) * (plan_k - self.plan_k)
     return self.plan_k
 
@@ -92,30 +89,24 @@ class LaneTurnGain:
     plan_k = self._smooth_plan(plan_k)
     sign = turn_sign(turn_direction) if active else 0.0
     if sign != 0.0 and sign != self.direction:
-      # a new turn (or the other direction): start the blend from 0 for it
-      self.direction = sign
-      self.blend = 0.0
-      self.peak = 0.0
-      self.exit = 0.0
+      self._start_turn(sign)  # a new turn, or the other direction
     target = 1.0 if sign != 0.0 else 0.0
     step = TURN_BLEND_RATE * DT_CTRL
     self.blend = float(np.clip(target, self.blend - step, self.blend + step))
     if self.blend <= 0.0:
-      self.direction = 0.0
-      self.peak = 0.0
-      self.exit = 0.0
+      self._start_turn(0.0)
       return curvature
 
     # turn exit: the action is unwinding from its peak, so stop pulling it back toward the plan
-    s_action = self.direction * curvature
-    self.peak = max(self.peak, s_action)
-    if self.exit > 0.0 or (self.peak >= TURN_EXIT_MIN_PEAK and s_action < TURN_EXIT_FRACTION * self.peak):
+    s = self.direction * curvature  # positive into the turn
+    self.peak = max(self.peak, s)
+    if self.exit > 0.0 or (self.peak >= TURN_EXIT_MIN_PEAK and s < TURN_EXIT_FRACTION * self.peak):
       self.exit = min(1.0, self.exit + TURN_EXIT_RATE * DT_CTRL)
 
     # follow the plan: move toward the plan's curvature when it bends further into the turn than the action
     follow = self.blend * (1.0 - self.exit) * float(np.interp(v_ego, TURN_PLAN_SPEED_BP, TURN_PLAN_SPEED_V))
     if plan_k is not None and follow > 0.0:
-      s, p = self.direction * curvature, self.direction * plan_k
+      p = self.direction * plan_k
       if p > TURN_PLAN_MIN_CURVATURE and p > s:
         target = min(p, max(s, TURN_PLAN_MAX_CURVATURE))
         if self.direction > 0.0:
