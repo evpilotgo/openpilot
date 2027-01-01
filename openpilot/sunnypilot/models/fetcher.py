@@ -280,9 +280,6 @@ class ModelFetcher:
     return with_local_bundles(self._get_catalog_bundles(source), self.MODEL_SOURCES[source][1])
 
   def _get_catalog_bundles(self, source: str) -> list[custom.ModelManagerSP.ModelBundle]:
-    if source not in self.MODEL_SOURCES:
-      cloudlog.warning(f"Unknown model source: {source}")
-      return []
 
     cached_data, is_expired = self.model_caches[source].get()
 

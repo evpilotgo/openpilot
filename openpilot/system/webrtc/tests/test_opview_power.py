@@ -1,4 +1,4 @@
-from openpilot.system.webrtc.device.messaging import device_power_w
+from openpilot.system.webrtc.opview_proxy import device_power_w
 
 
 def test_power_draw_when_the_device_measures_it():

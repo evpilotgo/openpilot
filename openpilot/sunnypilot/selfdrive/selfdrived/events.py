@@ -293,12 +293,12 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.MID, VisualAlert.steerRequired, AudibleAlert.prompt, 3.),
   },
 
-  # Rivian: the stock ACM ended ACC by itself (no pedal, stalk or fault flag); the truck shows its own message.
-  # PERMANENT, because openpilot has already followed cruise out when this shows
   EventNameSP.speedLimitFollowPending: {
     ET.WARNING: speed_limit_follow_alert,
   },
 
+  # Rivian: the stock ACM ended ACC by itself (no pedal, stalk or fault flag); the truck shows its own message.
+  # PERMANENT, because openpilot has already followed cruise out when this shows
   EventNameSP.accTurnedOffByCar: {
     ET.PERMANENT: Alert(
       "Rivian ACC Turned Off",

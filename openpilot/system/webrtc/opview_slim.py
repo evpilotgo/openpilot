@@ -8,6 +8,8 @@ from typing import Any
 
 import capnp
 
+from openpilot.selfdrive.navigation.rivian_vehicle import thin
+
 UNION = "__union__"  # keep whichever member of the union is set, as {member: fields}
 
 _XYZ = {"x": True, "y": True, "z": True}
@@ -126,21 +128,14 @@ def pick(reader: Any, spec: dict) -> Any:
   if UNION in spec:
     member = str(reader.which())
     return {member: pick(getattr(reader, member), spec[UNION])}
-  return {key: _leaf(getattr(reader, key), sub) if not isinstance(sub, dict) else pick(getattr(reader, key), sub)
+  return {key: pick(getattr(reader, key), sub) if isinstance(sub, dict) else _plain(getattr(reader, key), 3 if sub is True else sub)
           for key, sub in spec.items()}
-
-
-def _leaf(value: Any, sub: Any) -> Any:
-  return _plain(value) if sub is True else _plain(value, sub)
 
 
 def slim_nav_route(msg: Any) -> dict:
   # [[lat, lon], ...] to the metre, thinned evenly to NAV_ROUTE_MAX_POINTS keeping both ends; [] when there is no route
   coords = [(c.latitude, c.longitude) for c in msg.coordinates]
-  if len(coords) > NAV_ROUTE_MAX_POINTS:
-    step = (len(coords) - 1) / (NAV_ROUTE_MAX_POINTS - 1)
-    coords = [coords[round(i * step)] for i in range(NAV_ROUTE_MAX_POINTS)]
-  return {"coordinates": [[round(lat, 5), round(lon, 5)] for lat, lon in coords]}
+  return {"coordinates": [[round(lat, 5), round(lon, 5)] for lat, lon in thin(coords, NAV_ROUTE_MAX_POINTS)]}
 
 
 def slim(service: str, msg: Any) -> Any:

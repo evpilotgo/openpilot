@@ -15,6 +15,7 @@ from urllib.parse import urlparse, parse_qs
 from typing import Any
 
 from openpilot.system.webrtc.opview_nav import set_nav_destination
+from openpilot.system.webrtc.opview_proxy import OpviewMessageProxy
 from openpilot.system.webrtc.opview_web import local_ip
 from openpilot.system.webrtc.viewer import ViewerHeartbeat
 from openpilot.system.webrtc.device.bitrate import LivestreamBitrateController
@@ -32,8 +33,6 @@ SESSION_TIMEOUT_SECONDS = 300
 def _ice_candidates(sdp: str) -> list[str]:
   return [line.removeprefix("a=") for line in sdp.splitlines() if line.startswith("a=candidate:")]
 
-# socket trick: route lookup for 8.8.8.8 (nothing is sent or actually connected to)
-# return the source interfaces IP which is the default interface of the device
 # RTP header extension asking the viewer for no playout delay: each frame is shown as soon as it is decoded
 PLAYOUT_DELAY_URI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
 
@@ -96,7 +95,8 @@ class StreamSession:
     if len(body.bridge_services_in) > 0:
       self.incoming_bridge = CerealIncomingMessageProxy(self.shared_pub_master)
     if len(body.bridge_services_out) > 0:
-      self.outgoing_bridge = CerealOutgoingMessageProxy(body.bridge_services_out, self.video_enabled, self.raw, self.opview)
+      proxy = OpviewMessageProxy if self.opview else CerealOutgoingMessageProxy
+      self.outgoing_bridge = proxy(body.bridge_services_out, self.video_enabled, self.raw)
 
     # async tasks helpers
     self.run_task: asyncio.Task | None = None

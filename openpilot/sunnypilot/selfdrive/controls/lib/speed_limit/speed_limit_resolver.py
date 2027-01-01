@@ -97,13 +97,14 @@ class SpeedLimitResolver:
       self.offset_type = self.params.get("SpeedLimitOffsetType", return_default=True)
       self.offset_value = self.params.get("SpeedLimitValueOffset", return_default=True)
 
-  def _get_speed_limit_offset(self) -> float:
+  def _get_speed_limit_offset(self, speed_limit: float | None = None) -> float:
+    """for the current limit, or for speed_limit were it the current one (percentage offsets scale with it)"""
     if self.offset_type == OffsetType.off:
       return 0
     elif self.offset_type == OffsetType.fixed:
       return float(self.offset_value * (CV.KPH_TO_MS if self.is_metric else CV.MPH_TO_MS))
     elif self.offset_type == OffsetType.percentage:
-      return float(self.offset_value * 0.01 * self.speed_limit)
+      return float(self.offset_value * 0.01 * (self.speed_limit if speed_limit is None else speed_limit))
     else:
       raise NotImplementedError("Offset not supported")
 
@@ -143,15 +144,6 @@ class SpeedLimitResolver:
 
     self._calculate_map_data_limits(sm, speed_limit, next_speed_limit, gps_fix_age)
 
-  def _offset_for(self, limit: float) -> float:
-    """The offset that would be added to `limit` were it the current limit (percentage offsets scale with the limit)."""
-    current = self.speed_limit
-    self.speed_limit = limit
-    try:
-      return self._get_speed_limit_offset()
-    finally:
-      self.speed_limit = current
-
   def _calculate_map_data_limits(self, sm: messaging.SubMaster, speed_limit: float, next_speed_limit: float,
                                  gps_fix_age: float = 0.) -> None:
     map_data = sm['liveMapDataSP']
@@ -169,7 +161,7 @@ class SpeedLimitResolver:
     if not lower_ahead or next_speed_limit != self._ahead_handed_on:
       self._ahead_handed_on = 0.
     if lower_ahead and not self._ahead_handed_on:
-      v_target = next_speed_limit + self._offset_for(next_speed_limit)
+      v_target = next_speed_limit + self._get_speed_limit_offset(next_speed_limit)
       if self.v_ego > v_target and distance_to_speed_limit_ahead <= approach_handon_distance(self.v_ego, v_target):
         self._ahead_handed_on = next_speed_limit
 
