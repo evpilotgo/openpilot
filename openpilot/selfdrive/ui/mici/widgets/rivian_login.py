@@ -11,21 +11,18 @@ mode, so the password shows while you type it. It is never saved.
 
 from __future__ import annotations
 
-import threading
 import time
 from collections.abc import Callable
 from typing import Any
 
 from openpilot.selfdrive.navigation import rivian_auth
-from openpilot.selfdrive.ui import ui_state as _ui_state_mod
+from openpilot.selfdrive.ui.lib.rivian_sign_in import REFRESH_S, Awake, Background
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, BigDialog, BigInputDialog
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets.scroller import NavScroller
 
-REFRESH_S = 2.0
 RESULT_TTL_S = 30.0
-LOGIN_AWAKE_S = 180
 DESCRIPTION = ("Sign in to Rivian so the comma follows the destination set on the Rivian's screen, " +
                "including the next stop and charging stops. Needs navigation on. Only Rivian's sign-in token is kept.")
 
@@ -35,46 +32,13 @@ def _valid_otp(text: str) -> bool:
   return len(digits) >= 4 and digits.isdigit()
 
 
-class _Awake:
-  """Extends the 30 s offroad screen/settings timeout during sign-in and 2FA."""
-
-  def __init__(self) -> None:
-    self._holders: set[int] = set()
-    self._prev: Any = None
-
-  def _apply(self, value: Any) -> None:
-    fn = getattr(getattr(_ui_state_mod, "device", None), "set_override_interactive_timeout", None)
-    if fn is not None:
-      try:
-        fn(value)
-      except TypeError:
-        pass
-
-  def hold(self, owner: object) -> None:
-    if not self._holders:
-      self._prev = getattr(getattr(_ui_state_mod, "device", None), "_override_interactive_timeout", None)
-    self._holders.add(id(owner))
-    self._apply(LOGIN_AWAKE_S)
-
-  def drop(self, owner: object) -> None:
-    if id(owner) in self._holders:
-      self._holders.discard(id(owner))
-      if not self._holders:
-        self._apply(self._prev)
-
-  def clear(self) -> None:
-    if self._holders:
-      self._holders.clear()
-      self._apply(self._prev)
-
-
 class _LoginInputDialog(BigInputDialog):
   """BigInputDialog that keeps the screen awake and can open on MiciKeyboard's numbers layer."""
 
   def __init__(self, hint: str, default_text: str = "", minimum_length: int = 1,
                confirm_callback: Callable[[str], None] | None = None,
                text_validator: Callable[[str], bool] | None = None,
-               awake: _Awake | None = None, start_on_numbers: bool = False) -> None:
+               awake: Awake | None = None, start_on_numbers: bool = False) -> None:
     super().__init__(hint, default_text=default_text, minimum_length=minimum_length,
                      confirm_callback=confirm_callback, text_validator=text_validator)
     self._awake = awake
@@ -99,7 +63,7 @@ class _LoginInputDialog(BigInputDialog):
 class _RetryDialog(BigDialog):
   """Error dialog that holds the awake timer and runs on_close once dismissed."""
 
-  def __init__(self, title: str, message: str, awake: _Awake, on_close: Callable[[], None]) -> None:
+  def __init__(self, title: str, message: str, awake: Awake, on_close: Callable[[], None]) -> None:
     super().__init__(title, message)
     self._awake = awake
     self._on_close: Callable[[], None] | None = on_close
@@ -118,7 +82,7 @@ class _RetryDialog(BigDialog):
 
 
 class _ChoicePage(NavScroller):
-  def __init__(self, on_cancel: Callable[[], None] | None = None, awake: _Awake | None = None) -> None:
+  def __init__(self, on_cancel: Callable[[], None] | None = None, awake: Awake | None = None) -> None:
     super().__init__()
     self._on_cancel = on_cancel
     self._awake = awake
@@ -146,7 +110,7 @@ class _ChoicePage(NavScroller):
 
 def push_choices(items: list[tuple[str, str, Callable[[], None]]],
                  on_cancel: Callable[[], None] | None = None,
-                 awake: _Awake | None = None) -> None:
+                 awake: Awake | None = None) -> None:
   """Push a page of BigButtons (text, value, action). A tap closes the page, then runs the action."""
   page = _ChoicePage(on_cancel=on_cancel, awake=awake)
   buttons = []
@@ -163,15 +127,13 @@ class RivianLoginButtonMici(BigButton):
     super().__init__("rivian nav sync", "not signed in", description=DESCRIPTION)
     self._shown_value = "not signed in"
     self.set_click_callback(self._on_click)
-    self._awake = _Awake()
+    self._awake = Awake()
     self._login: rivian_auth.RivianLogin | None = None
     self._email = ""
     self._otp_where = "your phone or email"
     self._token = ""
     self._busy = ""
-    self._run_id = 0
-    self._result: tuple[float, Callable[[], None]] | None = None
-    self._lock = threading.Lock()
+    self._background = Background(RESULT_TTL_S, self._reset)
     self._summary: dict[str, Any] = {}
     self._last_refresh = 0.0
     self._refresh(force=True)
@@ -201,19 +163,8 @@ class RivianLoginButtonMici(BigButton):
 
   def _update_state(self) -> None:
     super()._update_state()
-    with self._lock:
-      queued, self._result = self._result, None
-    if queued is not None:
-      queued_at, callback = queued
-      if time.monotonic() - queued_at <= RESULT_TTL_S:
-        callback()
-      else:
-        self._reset()
+    self._background.poll()
     self._refresh()
-
-  def _defer(self, callback: Callable[[], None]) -> None:
-    with self._lock:
-      self._result = (time.monotonic(), callback)
 
   # ---- tap ----
 
@@ -314,7 +265,7 @@ class RivianLoginButtonMici(BigButton):
             self._prompt_code()
           self._awake.drop(self)
 
-        self._defer(push)
+        self._background.defer(push)
 
       gui_app.push_widget(_RetryDialog("rivian", msg, self._awake, reopen_code))
       self._awake.drop(self)
@@ -354,7 +305,7 @@ class RivianLoginButtonMici(BigButton):
     gui_app.push_widget(BigDialog(title, message))
 
   def _reset(self) -> None:
-    self._run_id += 1
+    self._background.cancel()
     self._awake.clear()
     self._login = None
     self._token = ""
@@ -367,34 +318,16 @@ class RivianLoginButtonMici(BigButton):
 
   def _run(self, label: str, work: Callable[[], Any], then: Callable[[Any], None],
            on_error: Callable[[Exception], None] | None = None) -> None:
-    self._run_id += 1
-    run_id = self._run_id
     self._busy = label
     self._awake.hold(self)
     self._refresh(force=True)
-
-    def worker() -> None:
-      try:
-        value = work()
-
-        def done() -> None:
-          self._done(then, value)
-      except Exception as err:  # network or Rivian error; never shows the password
-        def done(err: Exception = err) -> None:
-          if on_error is not None:
-            on_error(err)
-          else:
-            self._finish_error(rivian_auth.friendly_error(err))
-      with self._lock:
-        if run_id == self._run_id:
-          self._result = (time.monotonic(), done)
-
-    threading.Thread(target=worker, daemon=True).start()
+    self._background.run(work, lambda value: self._done(then, value),
+                         on_error or (lambda err: self._finish_error(rivian_auth.friendly_error(err))))
 
   def _done(self, then: Callable[[Any], None], value: Any) -> None:
     self._busy = ""
-    run_id = self._run_id
+    run_id = self._background.run_id
     then(value)
-    if self._run_id == run_id:
+    if self._background.run_id == run_id:  # it didn't start another call
       self._awake.drop(self)
     self._refresh(force=True)

@@ -7,7 +7,6 @@ UI never blocks. Only the session token is saved (see selfdrive/navigation/rivia
 
 from __future__ import annotations
 
-import threading
 import time
 from collections.abc import Callable
 from enum import Enum
@@ -16,7 +15,7 @@ from typing import Any
 import raylib_nb as rl
 
 from openpilot.selfdrive.navigation import rivian_auth
-from openpilot.selfdrive.ui import ui_state as _ui_state_mod
+from openpilot.selfdrive.ui.lib.rivian_sign_in import REFRESH_S, Awake, Background
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -30,47 +29,12 @@ from openpilot.system.ui.widgets.list_view import (
 from openpilot.system.ui.widgets.option_dialog import MultiOptionDialog
 
 VALUE_FONT_SIZE = 48
-REFRESH_S = 2.0
-LOGIN_AWAKE_S = 180
 RESULT_TTL_S = 60.0
 
 DESCRIPTION = tr_noop(
   "Sign in to your Rivian account so the comma follows the destination set on the Rivian's screen, " +
   "including the next stop and charging stops. Needs Navigation on. Your password and 2FA code are not saved; " +
   "only Rivian's sign-in token is kept on this device. Using a second driver account on the Rivian is safest.")
-
-
-class _Awake:
-  """Extends openpilot's 30 s offroad settings timeout during sign-in and 2FA entry."""
-
-  def __init__(self) -> None:
-    self._holders: set[int] = set()
-    self._prev: Any = None
-
-  def _apply(self, value: Any) -> None:
-    fn = getattr(getattr(_ui_state_mod, "device", None), "set_override_interactive_timeout", None)
-    if fn is not None:
-      try:
-        fn(value)
-      except TypeError:
-        pass
-
-  def hold(self, owner: object) -> None:
-    if not self._holders:
-      self._prev = getattr(getattr(_ui_state_mod, "device", None), "_override_interactive_timeout", None)
-    self._holders.add(id(owner))
-    self._apply(LOGIN_AWAKE_S)
-
-  def drop(self, owner: object) -> None:
-    if id(owner) in self._holders:
-      self._holders.discard(id(owner))
-      if not self._holders:
-        self._apply(self._prev)
-
-  def clear(self) -> None:
-    if self._holders:
-      self._holders.clear()
-      self._apply(self._prev)
 
 
 class State(Enum):
@@ -90,18 +54,16 @@ class RivianLoginAction(ItemAction):
     self._email_kb = Keyboard(min_text_size=3)
     self._password_kb = Keyboard(min_text_size=1, password_mode=True, show_password_toggle=True)
     self._code_kb = Keyboard(min_text_size=4)
-    self._awake = _Awake()
+    self._awake = Awake()
 
     self._login: rivian_auth.RivianLogin | None = None
     self._email = ""
     self._otp_where = ""
     self._token = ""
     self._busy_text = ""
-    self._run_id = 0
+    self._background = Background(RESULT_TTL_S, self._reset_flow)
     self._vehicles: list[rivian_auth.Vehicle] = []
     self._option_dialog: MultiOptionDialog | None = None
-    self._result: tuple[float, Callable[[], None]] | None = None
-    self._lock = threading.Lock()
     self._summary: dict[str, Any] = {}
     self._last_refresh = 0.0
     self._state = State.SIGN_IN
@@ -134,14 +96,7 @@ class RivianLoginAction(ItemAction):
 
   def _update_state(self) -> None:
     super()._update_state()
-    with self._lock:
-      queued, self._result = self._result, None
-    if queued is not None:
-      queued_at, callback = queued
-      if time.monotonic() - queued_at <= RESULT_TTL_S:
-        callback()
-      else:
-        self._reset_flow()
+    self._background.poll()
     self._refresh()
 
   def _render(self, rect: rl.Rectangle) -> bool:
@@ -329,7 +284,7 @@ class RivianLoginAction(ItemAction):
     gui_app.push_widget(alert_dialog(tr("Signed in. The comma will follow {}'s navigation on the next drive.").format(vehicle.name)))
 
   def _reset_flow(self) -> None:
-    self._run_id += 1
+    self._background.cancel()
     self._awake.clear()
     self._login = None
     self._token = ""
@@ -345,29 +300,10 @@ class RivianLoginAction(ItemAction):
 
   def _run(self, label: str, work: Callable[[], Any], then: Callable[[Any], None],
            on_error: Callable[[Exception], None] | None = None) -> None:
-    self._run_id += 1
-    run_id = self._run_id
     self._busy_text = label
     self._state = State.WORKING
     self._awake.hold(self)
-
-    def worker() -> None:
-      try:
-        value = work()
-
-        def done() -> None:
-          then(value)
-      except Exception as err:  # network or Rivian error; never shows the password
-        def done(err: Exception = err) -> None:
-          if on_error is not None:
-            on_error(err)
-          else:
-            self._finish_error(rivian_auth.friendly_error(err))
-      with self._lock:
-        if run_id == self._run_id:
-          self._result = (time.monotonic(), done)
-
-    threading.Thread(target=worker, daemon=True).start()
+    self._background.run(work, then, on_error or (lambda err: self._finish_error(rivian_auth.friendly_error(err))))
 
 
 def rivian_login_item() -> ListItem:
