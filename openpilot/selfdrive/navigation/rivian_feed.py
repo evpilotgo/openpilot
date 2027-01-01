@@ -19,6 +19,8 @@ rivian-python-client 2.9.1 (rivian/parallax/proto/navigation.proto). Field numbe
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
 import math
 import os
 import struct
@@ -57,6 +59,31 @@ MAX_PROGRESS_AGE = 600.0
 SANE_EPOCH = 1_700_000_000   # before this the clock isn't set yet; skip age checks
 
 _STATUS = {0: "stopping", 1: "arrived", 2: "next_stop", 3: "future"}
+
+
+# ----------------------------------------------------------------------------- files
+
+def read_json(path: str) -> dict[str, Any]:
+  """{} when it isn't there or can't be read"""
+  try:
+    with open(path) as f:
+      data = json.load(f)
+  except (OSError, ValueError):
+    return {}
+  return data if isinstance(data, dict) else {}
+
+
+def write_json(path: str, data: dict[str, Any], mode: int = 0o666, **kwargs: Any) -> None:
+  """Swapped in whole, so a reader never sees half a file. [mode] is narrowed by the umask, [kwargs] go to json.dump"""
+  tmp = path + ".tmp"
+  with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w") as f:
+    json.dump(data, f, **kwargs)
+  os.replace(tmp, path)
+
+
+def token_id(token: str) -> str:
+  """Tells two session tokens apart without storing one"""
+  return hashlib.sha256(token.encode()).hexdigest()[:12]
 
 
 # ----------------------------------------------------------------------------- protobuf
@@ -231,16 +258,20 @@ def _parse_ts(ts: Any) -> float | None:
   return None
 
 
+def frame_payload(message: dict[str, Any]) -> bytes:
+  try:
+    return base64.b64decode(message.get("payload") or "")
+  except Exception as err:
+    raise DecodeError("bad base64") from err
+
+
 def decode_frame(message: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
   """A parallaxMessages item {payload, timestamp, rvm} -> (rvm, decoded) with
   decoded["timestamp"] in epoch seconds. None for other topics. Raises DecodeError."""
   rvm = message.get("rvm")
   if rvm not in NAV_TOPICS:
     return None
-  try:
-    raw = base64.b64decode(message.get("payload") or "")
-  except Exception as err:
-    raise DecodeError("bad base64") from err
+  raw = frame_payload(message)
   decoded = decode_trip_info(raw) if rvm == TRIP_INFO else decode_trip_progress(raw)
   decoded["timestamp"] = _parse_ts(message.get("timestamp"))
   return rvm, decoded

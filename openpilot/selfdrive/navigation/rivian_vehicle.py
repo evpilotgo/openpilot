@@ -15,14 +15,13 @@ and is gone at power off.
 from __future__ import annotations
 
 import base64
-import json
 import math
 import os
 import struct
 from typing import Any
 
 from openpilot.selfdrive.navigation.rivian_feed import (
-  DecodeError, RIVIAN_DIR, TRIP_INFO, TRIP_PROGRESS, _double, _fields, _geo, _int32, _text, _valid_coords,
+  RIVIAN_DIR, TRIP_INFO, TRIP_PROGRESS, _double, _fields, _geo, _int32, _text, _valid_coords, frame_payload, read_json, write_json,
 )
 
 LIVE_FILE = os.environ.get("RIVIAN_LIVE_FILE", "/dev/shm/rivian_live.json")
@@ -91,6 +90,10 @@ def _timestamp(buf: bytes) -> float | None:
   return secs + nanos / 1e9 if secs else None
 
 
+def _first_varint(buf: bytes, field: int) -> int | None:
+  return next((val for num, wt, val in _fields(buf) if num == field and wt == 0), None)
+
+
 # ----------------------------------------------------------------------------- vehicle topics
 
 def decode_battery(raw: bytes) -> dict[str, Any]:
@@ -120,10 +123,8 @@ def decode_battery(raw: bytes) -> dict[str, Any]:
 
 
 def decode_low_voltage(raw: bytes) -> dict[str, Any]:
-  for num, wt, val in _fields(raw):
-    if num == 1 and wt == 0:
-      return {"lowVoltage": {1: "normal", 2: "low"}.get(val, "unknown")}
-  return {}
+  val = _first_varint(raw, 1)
+  return {"lowVoltage": {1: "normal", 2: "low"}.get(val, "unknown")} if val is not None else {}
 
 
 def decode_range(raw: bytes) -> dict[str, Any]:
@@ -158,10 +159,8 @@ def decode_efficiency(raw: bytes) -> dict[str, Any]:
 
 
 def decode_mass(raw: bytes) -> dict[str, Any]:
-  for num, wt, val in _fields(raw):
-    if num == 1 and wt == 0:
-      return {"massKg": _int32(val)}
-  return {}
+  val = _first_varint(raw, 1)
+  return {"massKg": _int32(val)} if val is not None else {}
 
 
 def decode_drive_mode(raw: bytes) -> dict[str, Any]:
@@ -205,31 +204,21 @@ def decode_cabin(raw: bytes) -> dict[str, Any]:
 
 
 def decode_odometer(raw: bytes) -> dict[str, Any]:
-  for num, wt, val in _fields(raw):
-    if num == 1 and wt == 0:
-      return {"odometerKm": val}
-  return {}
+  val = _first_varint(raw, 1)
+  return {"odometerKm": val} if val is not None else {}
 
 
 def decode_brake_fluid(raw: bytes) -> dict[str, Any]:
-  for num, wt, val in _fields(raw):
-    if num == 1 and wt == 0:
-      return {"brakeFluidLow": val == 2}
-  return {}
+  val = _first_varint(raw, 1)
+  return {"brakeFluidLow": val == 2} if val is not None else {}
 
 
 def decode_trailer(raw: bytes) -> dict[str, Any]:
-  for num, wt, val in _fields(raw):
-    if num == 1 and wt == 0:
-      return {"trailer": _TRAILER.get(val, "none")}
-  return {"trailer": "none"}
+  return {"trailer": _TRAILER.get(_first_varint(raw, 1), "none")}
 
 
 def _version(buf: bytes) -> str | None:
-  for num, wt, val in _fields(buf):
-    if num == 1:
-      return _text(wt, val)
-  return None
+  return next((_text(wt, val) for num, wt, val in _fields(buf) if num == 1), None)
 
 
 def decode_ota(raw: bytes) -> dict[str, Any]:
@@ -253,10 +242,8 @@ def decode_ota(raw: bytes) -> dict[str, Any]:
 
 
 def decode_cold_weather(raw: bytes) -> dict[str, Any]:
-  for num, wt, val in _fields(raw):
-    if num == 3 and wt == 0:
-      return {"coldRangeKm": _int32(val)}
-  return {}
+  val = _first_varint(raw, 3)
+  return {"coldRangeKm": _int32(val)} if val is not None else {}
 
 
 _DECODERS = {
@@ -272,11 +259,7 @@ def decode_vehicle_frame(message: dict[str, Any]) -> tuple[str, dict[str, Any]] 
   decoder = _DECODERS.get(rvm)  # type: ignore[arg-type]
   if decoder is None:
     return None
-  try:
-    raw = base64.b64decode(message.get("payload") or "")
-  except Exception as err:
-    raise DecodeError("bad base64") from err
-  return rvm, decoder(raw)  # type: ignore[return-value]
+  return rvm, decoder(frame_payload(message))  # type: ignore[return-value]
 
 
 # ----------------------------------------------------------------------------- the trip, for the app
@@ -512,13 +495,10 @@ class DriveLog:
     self.pack_size_kwh: float | None = None
     self.saved_at: float | None = None
     self.done: list[dict[str, float]] = []
-    try:
-      with open(path) as f:
-        data = json.load(f)
-      self.done = [d for d in data.get("done", []) if isinstance(d, dict) and self._believable(d)][-MAX_DRIVES:]
-      self._finish(data.get("current"))
-    except (OSError, ValueError, AttributeError):
-      pass
+    saved = read_json(path)
+    done = saved.get("done")
+    self.done = [d for d in done if isinstance(d, dict) and self._believable(d)][-MAX_DRIVES:] if isinstance(done, list) else []
+    self._finish(saved.get("current"))
 
   @staticmethod
   def _believable(drive: Any) -> bool:
@@ -585,10 +565,7 @@ class DriveLog:
       return
     self.saved_at = now
     try:
-      tmp = self.path + ".tmp"
-      with open(tmp, "w") as f:
-        json.dump({"done": self.done, "current": {"km": round(self.drive_km, 3), "kwh": round(self.drive_kwh, 3)}}, f)
-      os.replace(tmp, self.path)
+      write_json(self.path, {"done": self.done, "current": {"km": round(self.drive_km, 3), "kwh": round(self.drive_kwh, 3)}})
     except OSError:
       pass
 
@@ -610,7 +587,6 @@ class VehicleState:
     self.drives = drives
     self.last_frame_at: float | None = None
     self._written_at: float | None = None
-    self._dirty = False
 
   def on_vehicle(self, fields: dict[str, Any], wall: float) -> None:
     self.fields.update(fields)
@@ -622,12 +598,10 @@ class VehicleState:
       if "odometerKm" in fields:
         self.drives.on_odometer(fields["odometerKm"])
     self.last_frame_at = wall
-    self._dirty = True
 
   def on_trip(self, rvm: str, payload: str, wall: float) -> None:
     self.trip.on_frame(rvm, payload)
     self.last_frame_at = wall
-    self._dirty = True
 
   def to_app(self) -> dict[str, Any]:
     return {"v": 1, "at": self.last_frame_at, **self.fields, **(self.drives.to_app() if self.drives else {}), "trip": self.trip.to_app()}
@@ -637,22 +611,13 @@ class VehicleState:
     if not force and self._written_at is not None and now - self._written_at < LIVE_WRITE_S:
       return False
     self._written_at = now
-    self._dirty = False
     try:
-      tmp = path + ".tmp"
-      with open(tmp, "w") as f:
-        json.dump(self.to_app(), f, separators=(",", ":"))
-      os.replace(tmp, path)
+      write_json(path, self.to_app(), separators=(",", ":"))
       return True
     except OSError:
       return False
 
 
 def read_live(path: str = LIVE_FILE) -> dict[str, Any] | None:
-  try:
-    with open(path) as f:
-      data = json.load(f)
-    return data if isinstance(data, dict) else None
-  except (OSError, ValueError):
-    return None
+  return read_json(path) or None
 

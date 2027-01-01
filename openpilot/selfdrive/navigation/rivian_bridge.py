@@ -16,7 +16,6 @@ Never logs coordinates, place names or the session token.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import random
@@ -30,7 +29,7 @@ import websocket  # websocket_client, already used by athenad
 
 from openpilot.selfdrive.navigation.rivian_feed import (
   APOLLO_CLIENT_NAME, GRAPHQL_WEBSOCKET, NAV_TOPICS, RIVIAN_DIR, SESSION_FILE, STATUS_FILE,
-  SUBSCRIPTION_QUERY, TRIP_INFO, USER_AGENT, DecodeError, DestinationWriter, TripTracker, decode_frame,
+  SUBSCRIPTION_QUERY, TRIP_INFO, USER_AGENT, DestinationWriter, TripTracker, decode_frame, read_json, token_id, write_json,
 )
 from openpilot.selfdrive.navigation.rivian_vehicle import VEHICLE_TOPICS, DriveLog, VehicleState, decode_vehicle_frame
 
@@ -43,13 +42,12 @@ RATE_LIMITED = "Rate limited"
 FORBIDDEN = 4403
 DEAD_LINK_S = 20             # give up on a connection whose other end stopped answering, like athenad's keepalive
 STATUS_WRITE_S = 30.0   # "last heard from Rivian" goes to flash at most this often
+DRIVE_LOG_S = 60.0           # how often the drive's figures go to the log
 
 # A second subscription on the same websocket, to Rivian's vehicle topics: battery, range, tires and more for RiView
 # (rivian_vehicle.py), on whenever the bridge runs. Errors on it never touch navigation.
-# Probe (off unless /data/rivian/probe_topics exists): also logs which of those topics arrive, and how often. Original note:
-# a second subscription on the same websocket to more of
-# Rivian's vehicle topics, to see which ones stream while driving, for RiView's Details view. Only topic names,
-# frame counts and payload sizes are logged, once a minute; never a value. Errors on it never touch navigation.
+# The probe (off unless /data/rivian/probe_topics exists) also logs which of those topics arrive, once a minute: topic names,
+# frame counts and payload sizes, never a value.
 PROBE_FLAG = os.path.join(RIVIAN_DIR, "probe_topics")
 PROBE_TOPICS = VEHICLE_TOPICS   # the vehicle data's own subscription, which the probe counts
 PROBE_LOG_S = 60.0
@@ -67,25 +65,23 @@ def dead_link_sockopt() -> list[tuple[int, int, int]]:
   return opts
 
 
-def token_id(token: str) -> str:
-  return hashlib.sha256(token.encode()).hexdigest()[:12]
-
-
 def load_session(path: str = SESSION_FILE) -> dict[str, Any] | None:
-  try:
-    with open(path) as f:
-      s = json.load(f)
-    return s if s.get("user_session_token") and s.get("vehicle_id") else None
-  except (OSError, ValueError):
-    return None
+  s = read_json(path)
+  return s if s.get("user_session_token") and s.get("vehicle_id") else None
 
 
 def read_status(path: str = STATUS_FILE) -> dict[str, Any]:
-  try:
-    with open(path) as f:
-      return json.load(f)
-  except (OSError, ValueError):
-    return {}
+  return read_json(path)
+
+
+def error_code(err: Any) -> str | None:
+  return (err.get("extensions") or {}).get("code") if isinstance(err, dict) else None
+
+
+def payload_errors(msg: dict[str, Any]) -> list[dict[str, Any]]:
+  """of an "error" message, whose payload is one error or a list of them"""
+  raw = msg.get("payload")
+  return [err for err in (raw if isinstance(raw, list) else [raw]) if isinstance(err, dict)]
 
 
 class StatusFile:
@@ -105,18 +101,12 @@ class StatusFile:
     if changed or ("last_frame_at" in kw and stale):
       self.data["updated_at"] = time.time()  # noqa: TID251 - wall-clock stamp shown to the user
       try:
-        parent = os.path.dirname(self.path)
-        if parent:
+        if parent := os.path.dirname(self.path):
           os.makedirs(parent, exist_ok=True)
-        tmp = self.path + ".tmp"
-        with open(tmp, "w") as f:
-          json.dump(self.data, f)
-        os.replace(tmp, self.path)
+        write_json(self.path, self.data)
       except OSError:
         pass
 
-
-DRIVE_LOG_S = 60.0   # how often the drive's figures go to the log
 
 class Bridge:
   def __init__(self, session: dict[str, Any], params: Any, log: Callable[..., None],
@@ -205,9 +195,8 @@ class Bridge:
     elif kind == "next":
       payload = msg.get("payload") or {}
       for err in payload.get("errors") or []:
-        if isinstance(err, dict) and (err.get("extensions") or {}).get("code") == "UNAUTHENTICATED":
+        if (code := error_code(err)) == "UNAUTHENTICATED":
           return "auth"
-        code = (err.get("extensions") or {}).get("code") if isinstance(err, dict) else None
         self.log("rivian_bridge.feed_error", error=str(code)[:40])
       frame = (payload.get("data") or {}).get("parallaxMessages")
       if frame:
@@ -215,12 +204,7 @@ class Bridge:
         return "next"
     elif kind == "error":
       self.log("rivian_bridge.subscription_error")
-      raw = msg.get("payload")
-      errors = raw if isinstance(raw, list) else [raw] if isinstance(raw, dict) else []
-      for err in errors:
-        if isinstance(err, dict) and (err.get("extensions") or {}).get("code") == "UNAUTHENTICATED":
-          return "auth"
-      return "closed"
+      return "auth" if any(error_code(err) == "UNAUTHENTICATED" for err in payload_errors(msg)) else "closed"
     elif kind == "complete" and msg.get("id") == self.sub_id:
       return "closed"
     return None
@@ -236,7 +220,7 @@ class Bridge:
       self.nav_counts[rvm] = self.nav_counts.get(rvm, 0) + 1
     try:
       result = decode_frame(frame)
-    except (DecodeError, Exception) as err:  # a bad frame is skipped, never fatal
+    except Exception as err:  # a bad frame is skipped, never fatal
       self.log("rivian_bridge.decode_failed", error=type(err).__name__)
       return
     if result is None:
@@ -262,9 +246,7 @@ class Bridge:
     return self.extra_on and (self.probe or self.vehicle is not None)
 
   def probe_subscribe_msg(self) -> str:
-    return json.dumps({"id": self.probe_id, "type": "subscribe", "payload": {
-      "operationName": "ParallaxMessages", "query": SUBSCRIPTION_QUERY,
-      "variables": {"vehicleId": self.session["vehicle_id"], "rvms": PROBE_TOPICS}}})
+    return self._subscribe(self.probe_id, PROBE_TOPICS)
 
   def handle_probe(self, msg: dict[str, Any]) -> None:
     """A message for the probe's subscription: counted or logged, never passed on to navigation."""
@@ -272,8 +254,7 @@ class Bridge:
     if kind == "next":
       payload = msg.get("payload") or {}
       for err in payload.get("errors") or []:
-        code = (err.get("extensions") or {}).get("code") if isinstance(err, dict) else None
-        self.log("rivian_bridge.probe_error", error=str(code)[:40])
+        self.log("rivian_bridge.probe_error", error=str(error_code(err))[:40])
       frame = (payload.get("data") or {}).get("parallaxMessages")
       if isinstance(frame, dict):
         count = self.probe_counts.setdefault(str(frame.get("rvm"))[:80], [0, 0])
@@ -287,10 +268,7 @@ class Bridge:
           except Exception as err:  # a bad frame is skipped, never fatal
             self.log("rivian_bridge.vehicle_decode_failed", error=type(err).__name__)
     elif kind in ("error", "complete"):
-      raw = msg.get("payload")
-      errors = raw if isinstance(raw, list) else [raw] if isinstance(raw, dict) else []
-      codes = [str((e.get("extensions") or {}).get("code"))[:40] for e in errors if isinstance(e, dict)]
-      self.log("rivian_bridge.probe_ended", kind=kind, errors=codes)
+      self.log("rivian_bridge.probe_ended", kind=kind, errors=[str(error_code(err))[:40] for err in payload_errors(msg)])
 
   def probe_flush(self, force: bool = False) -> None:
     """Once a minute: frames and payload sizes per topic since the last line (empty when nothing came)."""
@@ -309,10 +287,13 @@ class Bridge:
 
   # -- connection --------------------------------------------------------------
 
-  def subscribe_msg(self) -> str:
-    return json.dumps({"id": self.sub_id, "type": "subscribe", "payload": {
+  def _subscribe(self, sub_id: str, topics: list[str]) -> str:
+    return json.dumps({"id": sub_id, "type": "subscribe", "payload": {
       "operationName": "ParallaxMessages", "query": SUBSCRIPTION_QUERY,
-      "variables": {"vehicleId": self.session["vehicle_id"], "rvms": NAV_TOPICS}}})
+      "variables": {"vehicleId": self.session["vehicle_id"], "rvms": topics}}})
+
+  def subscribe_msg(self) -> str:
+    return self._subscribe(self.sub_id, NAV_TOPICS)
 
   def connect_once(self) -> tuple[str, float]:
     """One websocket session. Returns (outcome, seconds it stayed subscribed).
@@ -320,6 +301,10 @@ class Bridge:
     self.sub_id = str(uuid.uuid4())
     started = self.clock()
     acked = False
+
+    def lasted() -> float:
+      return self.clock() - started if acked else 0.0
+
     try:
       ws = websocket.create_connection(self.ws_url, subprotocols=["graphql-transport-ws"],
                                        header=[f"User-Agent: {USER_AGENT}"], timeout=ACK_TIMEOUT,
@@ -344,7 +329,7 @@ class Bridge:
         except websocket.WebSocketTimeoutException:
           opcode, data = None, b""
         except websocket.WebSocketConnectionClosedException:
-          return "closed", (self.clock() - started) if acked else 0.0
+          return "closed", lasted()
 
         if opcode == websocket.ABNF.OPCODE_CLOSE:
           code = int.from_bytes(data[:2], "big") if len(data) >= 2 else None
@@ -354,7 +339,7 @@ class Bridge:
             return "auth", 0.0
           if reason == RATE_LIMITED:
             return "rate_limited", 0.0
-          return "closed", (self.clock() - started) if acked else 0.0
+          return "closed", lasted()
         if opcode == websocket.ABNF.OPCODE_TEXT:
           text = data.decode("utf-8", "replace")
           if not acked:
@@ -377,7 +362,7 @@ class Bridge:
           if res == "auth":
             return "auth", 0.0
           if res == "closed":
-            return "closed", (self.clock() - started) if acked else 0.0
+            return "closed", lasted()
           if res == "next":
             last_data_rx = self.clock()
 
@@ -386,10 +371,10 @@ class Bridge:
           last_data_rx = self.clock()
         self.update()
         self.probe_flush()
-      return "closed", (self.clock() - started) if acked else 0.0
+      return "closed", lasted()
     except Exception as err:
       self.log("rivian_bridge.connection_lost", error=type(err).__name__)
-      return "error", (self.clock() - started) if acked else 0.0
+      return "error", lasted()
     finally:
       if acked:
         self.probe_flush(force=True)   # the part minute before the connection ended

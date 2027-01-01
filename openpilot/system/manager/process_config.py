@@ -9,6 +9,7 @@ from openpilot.common.hardware import PC, COMMA_HARDWARE
 from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess, RestartingPythonProcess
 from openpilot.common.hardware.hw import Paths
 from openpilot import jetlink_adapter
+from openpilot.selfdrive.navigation.rivian_feed import SESSION_FILE
 
 from openpilot.sunnypilot.mapd.mapd_manager import MAPD_PATH
 
@@ -68,7 +69,7 @@ def navigation(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 def rivian_nav(started: bool, params: Params, CP: car.CarParams) -> bool:
   # follows the Rivian's own navigation; signed in under Settings > Developer
-  return navigation(started, params, CP) and os.path.isfile(os.path.join(os.getenv("RIVIAN_DIR", "/data/rivian"), "session.json"))
+  return navigation(started, params, CP) and os.path.isfile(SESSION_FILE)
 
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
@@ -182,7 +183,6 @@ procs = [
   PythonProcess("statsd", "openpilot.sunnypilot.system.statsd", always_run),
 
   # debug procs
-  NativeProcess("bridge", "openpilot/cereal/messaging", ["./bridge"], notcar),
   PythonProcess("webrtcd", "openpilot.system.webrtc.webrtcd", or_(streaming, notcar)),
   PythonProcess("opview_web", "openpilot.system.webrtc.opview_web", opview),
   PythonProcess("joystick", "openpilot.tools.joystick.joystick_control", and_(joystick, iscar)),

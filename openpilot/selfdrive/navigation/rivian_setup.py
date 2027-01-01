@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import getpass
-import json
 import os
 import sys
 import tempfile
@@ -28,7 +27,7 @@ from typing import Any
 import requests
 
 from openpilot.selfdrive.navigation import rivian_auth
-from openpilot.selfdrive.navigation.rivian_feed import SESSION_FILE, STATUS_FILE
+from openpilot.selfdrive.navigation.rivian_feed import SESSION_FILE, STATUS_FILE, read_json
 
 LOGIN_CMD = "python3 -m openpilot.selfdrive.navigation.rivian_setup login"
 
@@ -70,20 +69,14 @@ def login(_: argparse.Namespace) -> int:
 
 
 def status(_: argparse.Namespace) -> int:
-  try:
-    with open(SESSION_FILE) as f:
-      sess = json.load(f)
-    if not sess.get("user_session_token") or not sess.get("vehicle_id"):
-      raise ValueError("incomplete session")
-    print(f"Signed in for {sess.get('vehicle_name', 'your Rivian')} " +
-          f"since {time.strftime('%b %d %Y', time.localtime(sess.get('created_at', 0)))}.")
-  except (OSError, ValueError):
+  sess = read_json(SESSION_FILE)
+  if not sess.get("user_session_token") or not sess.get("vehicle_id"):
     print(f"Not set up (no session). Sign in under Settings > Developer or run: {LOGIN_CMD}")
     return 1
-  try:
-    with open(STATUS_FILE) as f:
-      st = json.load(f)
-  except (OSError, ValueError):
+  print(f"Signed in for {sess.get('vehicle_name', 'your Rivian')} " +
+        f"since {time.strftime('%b %d %Y', time.localtime(sess.get('created_at', 0)))}.")
+  st = read_json(STATUS_FILE)
+  if not st:
     print("The bridge hasn't run yet (it starts when the car is onroad with Navigation on).")
     return 0
   age = lambda t: f"{int(time.time() - t)} s ago" if t else "never"  # noqa: E731, TID251

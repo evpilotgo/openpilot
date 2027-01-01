@@ -2,7 +2,6 @@
 
 Kept in memory only, and the next drive replaces it. Nothing is sent anywhere. Only its totals are saved, see history.py.
 """
-import json
 import math
 import os
 import uuid
@@ -17,6 +16,8 @@ from openpilot.cereal import custom
 from openpilot.common.constants import CV
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
+from openpilot.selfdrive.navigation.rivian_feed import read_json
+from openpilot.selfdrive.navigation.rivian_vehicle import DRIVES_FILE, MIN_DRIVE_KM
 
 GearShifter = car.CarState.GearShifter
 MADSState = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
@@ -37,9 +38,7 @@ ROUTE_MIN_COVERAGE = 0.8  # of the distance that has to have GPS for the route t
 ROUTE_MAX_HOLE = 0.25  # of the distance, the longest part without GPS that is drawn as a straight line
 ROUTE_MIN_SIZE = 100.0  # m across
 
-DRIVES_FILE = "/data/rivian/drives.json"  # written by rivian_bridge
 EFFICIENCY_RANGE = (0.5, 6.0)  # mi/kWh
-EFFICIENCY_MIN_KM = 3.2  # as in rivian_vehicle: shorter drives are too rough
 
 
 class Mode(IntEnum):
@@ -137,12 +136,11 @@ def read_efficiency(before: int | None, distance: float, path: str = DRIVES_FILE
   try:
     if written_at(path) in (None, before):
       return None
-    with open(path) as f:
-      current = json.load(f)["current"]
+    current = read_json(path)["current"]
     km, kwh = float(current["km"]), float(current["kwh"])
-  except (OSError, ValueError, KeyError, TypeError):
+  except (ValueError, KeyError, TypeError):
     return None
-  if km < EFFICIENCY_MIN_KM or kwh <= 0 or not 0.5 < km * 1000 / max(distance, 1.0) < 1.5:
+  if km < MIN_DRIVE_KM or kwh <= 0 or not 0.5 < km * 1000 / max(distance, 1.0) < 1.5:
     return None
   efficiency = km * CV.KPH_TO_MPH / kwh
   return efficiency if EFFICIENCY_RANGE[0] <= efficiency <= EFFICIENCY_RANGE[1] else None

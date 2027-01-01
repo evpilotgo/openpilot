@@ -10,8 +10,6 @@ password and the 2FA code are never written anywhere.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import time
 from dataclasses import dataclass
@@ -20,7 +18,7 @@ from typing import Any
 import requests
 
 from openpilot.selfdrive.navigation.rivian_feed import (
-  BASE_HEADERS, GRAPHQL_GATEWAY, RIVIAN_DIR, SESSION_FILE, STATUS_FILE,
+  BASE_HEADERS, GRAPHQL_GATEWAY, RIVIAN_DIR, SESSION_FILE, STATUS_FILE, read_json, token_id, write_json,
 )
 
 HTTP_TIMEOUT = 20
@@ -175,26 +173,14 @@ class RivianLogin:
 def save_session(token: str, vehicle: Vehicle) -> None:
   os.makedirs(RIVIAN_DIR, mode=0o700, exist_ok=True)
   os.chmod(RIVIAN_DIR, 0o700)
-  tmp = SESSION_FILE + ".tmp"
-  fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-  with os.fdopen(fd, "w") as f:
-    json.dump({"user_session_token": token, "vehicle_id": vehicle.id,
-               "vehicle_name": vehicle.name, "created_at": time.time()}, f)  # noqa: TID251 - wall-clock date shown to the user
-  os.replace(tmp, SESSION_FILE)
+  write_json(SESSION_FILE, {"user_session_token": token, "vehicle_id": vehicle.id, "vehicle_name": vehicle.name,
+                            "created_at": time.time()}, mode=0o600)  # noqa: TID251 - wall-clock date shown to the user
   _remove(STATUS_FILE)   # forget an old "signed out" mark
-
-
-def _read_session() -> dict[str, Any]:
-  try:
-    with open(SESSION_FILE) as f:
-      return json.load(f)
-  except (OSError, ValueError):
-    return {}
 
 
 def account_vehicles(http: Any = None) -> list[Vehicle]:
   """Vehicles on the signed-in account, using the saved session (no password needed)."""
-  token = _read_session().get("user_session_token")
+  token = read_json(SESSION_FILE).get("user_session_token")
   if not token:
     raise RivianError("SESSION_EXPIRED")
   try:
@@ -207,15 +193,11 @@ def account_vehicles(http: Any = None) -> list[Vehicle]:
 
 def set_vehicle(vehicle: Vehicle) -> None:
   """Switch which vehicle the comma follows. Takes effect the next time the car turns on."""
-  sess = _read_session()
+  sess = read_json(SESSION_FILE)
   if not sess.get("user_session_token"):
     raise RivianError("SESSION_EXPIRED")
   sess.update(vehicle_id=vehicle.id, vehicle_name=vehicle.name)
-  tmp = SESSION_FILE + ".tmp"
-  fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-  with os.fdopen(fd, "w") as f:
-    json.dump(sess, f)
-  os.replace(tmp, SESSION_FILE)
+  write_json(SESSION_FILE, sess, mode=0o600)
 
 
 def sign_out() -> None:
@@ -232,22 +214,13 @@ def _remove(path: str) -> None:
 
 def summary() -> dict[str, Any]:
   """What the Developer menu shows. Holds no token."""
-  try:
-    with open(SESSION_FILE) as f:
-      sess = json.load(f)
-  except (OSError, ValueError):
-    return {"signed_in": False}
+  sess = read_json(SESSION_FILE)
   token = sess.get("user_session_token")
   if not token or not sess.get("vehicle_id"):
     return {"signed_in": False}
-  try:
-    with open(STATUS_FILE) as f:
-      status = json.load(f)
-  except (OSError, ValueError):
-    status = {}
-  tid = hashlib.sha256(token.encode()).hexdigest()[:12]
-  signed_out_tok = status.get("signed_out_token")
-  signed_out = status.get("state") == "signed_out" and (not signed_out_tok or signed_out_tok == tid)
+  status = read_json(STATUS_FILE)
+  signed_out_token = status.get("signed_out_token")
+  signed_out = status.get("state") == "signed_out" and (not signed_out_token or signed_out_token == token_id(token))
   return {"signed_in": True, "vehicle_name": sess.get("vehicle_name") or "Rivian", "vehicle_id": sess.get("vehicle_id"),
           "signed_out_by_rivian": signed_out,
           "state": status.get("state"), "trip": status.get("trip"),
