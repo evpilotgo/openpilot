@@ -1,5 +1,7 @@
 import math
 from dataclasses import dataclass, field
+from functools import cached_property
+from typing import NamedTuple
 
 import numpy as np
 
@@ -48,28 +50,25 @@ TUNES = {
 }
 
 
-def get_lane_curvature(v_ego, lines):
-  # curvature of the mean of the lines, positive to the right like desiredCurvature
-  xs = np.linspace(5.0, max(30.0, LANE_CURVE_T * v_ego), 10)
-  center = np.mean([np.interp(xs, x, y) for x, y in lines], axis=0)
-  return 2 * np.polyfit(xs, center, 2)[0]
-
-
 LINE, EDGE = "line", "edge"
 
 
-def _push_of(gap, margin):
-  # closer than the margin pushes away, and the part over the line counts twice
-  return max(margin - gap, 0.0) + max(-gap, 0.0)
+class Gap(NamedTuple):
+  """From the body to something guarded, m, negative is over it"""
+  gap: float
+  margin: float
+  kind: str  # LINE or EDGE
+
+  @property
+  def push(self) -> float:
+    # closer than the margin pushes away, and the part over the line counts twice
+    return max(self.margin - self.gap, 0.0) + max(-self.gap, 0.0)
 
 
-def _push(gaps):
-  return max((_push_of(gap, margin) for gap, margin, *_ in gaps), default=0.0)
-
-
-def _strongest(gaps):
-  # what the strongest push on one side is away from, a lane line or a road edge
-  return max(gaps, key=lambda g: _push_of(g[0], g[1]))[2] if _push(gaps) > 0.0 else None
+def _strongest(gaps: list[Gap]) -> tuple[float, str | None]:
+  """The strongest push on one side, and what it is away from"""
+  push, kind = max(((g.push, g.kind) for g in gaps), key=lambda p: p[0], default=(0.0, None))
+  return push, kind if push > 0.0 else None
 
 
 @dataclass
@@ -84,62 +83,113 @@ class GuardInfo:
   right_gap: float = 0.0
   source: str | None = None  # LINE or EDGE: what the push is away from
 
+  @classmethod
+  def of(cls, lefts: list[Gap], rights: list[Gap], source: str | None) -> "GuardInfo":
+    return cls(left_line=any(g.kind == LINE for g in lefts), right_line=any(g.kind == LINE for g in rights),
+               left_edge=any(g.kind == EDGE for g in lefts), right_edge=any(g.kind == EDGE for g in rights),
+               left_gap=float(min((g.gap for g in lefts), default=0.0)), right_gap=float(min((g.gap for g in rights), default=0.0)),
+               source=source)
 
-def get_lane_guard_curvature(v_ego, path_x, path_y, left, right, left_edge, right_edge, left_hand_traffic=False, tune=STOCK,
-                             info: GuardInfo | None = None):
-  # left, right, left_edge, right_edge are (x, y), or None when not trusted. Without the curb line (right, left in
-  # left-hand traffic) the other one is often only the imagined middle of the road, so lines need the curb line.
-  # info, when given, is filled in with what was guarded and what the push is away from.
-  curb = left if left_hand_traffic else right
-  lines = [line for line in (left, right) if line is not None]
-  guard_lines = curb is not None and (v_ego > tune.straight_min_speed or abs(get_lane_curvature(v_ego, lines)) > MIN_CURVE)
 
-  curvature = 0.0
-  left_gaps: list[float] = []
-  right_gaps: list[float] = []
-  for t in LOOKAHEAD_T:
-    x = np.interp(t, ModelConstants.T_IDXS, path_x)
-    car_y = np.interp(t, ModelConstants.T_IDXS, path_y) - CAMERA_OFFSET
-    body_left, body_right = car_y - tune.half_width, car_y + tune.half_width
-    y = {k: np.interp(x, *v) for k, v in (("left", left), ("right", right), ("left_edge", left_edge), ("right_edge", right_edge)) if v is not None}
+Curve = tuple[np.ndarray, np.ndarray]  # x, y
 
-    # (gap, margin) to everything guarded on each side
-    near = t <= MAX_EDGE_T
-    lefts = [(body_left - y["left_edge"], MARGIN, EDGE)] if "left_edge" in y and near else []
-    rights = [(y["right_edge"] - body_right, MARGIN, EDGE)] if "right_edge" in y and near else []
+
+@dataclass(frozen=True)
+class RoadPoint:
+  """Where everything is at one of LOOKAHEAD_T: x ahead along the path, the rest to the right. None when not there or trusted"""
+  t: float
+  x: float
+  car: float
+  lines: list[float]  # left, right of the lane the truck is in
+  edges: list[float | None]  # left, right
+
+
+class Road:
+  """What lane guard reads from one modelV2. The model sends 20 a second and lane guard runs at 100 Hz, so each is worked
+  out once, and only when it's needed."""
+  def __init__(self, model_v2):
+    self.model_v2 = model_v2
+    self.has_lines = len(model_v2.laneLines) == 4 and len(model_v2.laneLineStds) == 4
+    self.usable = self.has_lines and len(model_v2.position.x) == ModelConstants.IDX_N and \
+                  len(model_v2.roadEdges) == 2 and len(model_v2.roadEdgeStds) == 2
+
+  @cached_property
+  def line_quality(self) -> list[tuple[float, float]]:
+    """(prob, std) of the left and right line"""
+    return [(self.model_v2.laneLineProbs[i], self.model_v2.laneLineStds[i]) for i in (1, 2)]
+
+  @cached_property
+  def lines(self) -> list[Curve]:
+    return [_curve(self.model_v2.laneLines[i]) for i in (1, 2)]
+
+  @cached_property
+  def points(self) -> list[RoadPoint]:
+    path_x, path_y = _curve(self.model_v2.position)
+    edges = [_curve(e) if std < MAX_EDGE_STD else None for e, std in zip(self.model_v2.roadEdges, self.model_v2.roadEdgeStds, strict=True)]
+    out = []
+    for t in LOOKAHEAD_T:
+      x = np.interp(t, ModelConstants.T_IDXS, path_x)
+      out.append(RoadPoint(t, float(x), float(np.interp(t, ModelConstants.T_IDXS, path_y)) - CAMERA_OFFSET,
+                           lines=[float(np.interp(x, *line)) for line in self.lines],
+                           edges=[float(np.interp(x, *edge)) if edge is not None else None for edge in edges]))
+    return out
+
+
+def _curve(line) -> Curve:
+  return np.array(line.x), np.array(line.y)
+
+
+def get_lane_curvature(v_ego: float, lines: list[Curve]) -> float:
+  # curvature of the mean of the lines, positive to the right like desiredCurvature
+  xs = np.linspace(5.0, max(30.0, LANE_CURVE_T * v_ego), 10)
+  center = np.mean([np.interp(xs, x, y) for x, y in lines], axis=0)
+  return 2 * np.polyfit(xs, center, 2)[0]
+
+
+def get_lane_guard_curvature(v_ego: float, road: Road, line_valid: list[bool], left_hand_traffic: bool = False,
+                             tune: Tune = STOCK) -> tuple[float, GuardInfo]:
+  # Without the curb line (right, left in left-hand traffic) the other one is often only the imagined middle of the road,
+  # so lines need the curb line.
+  guard_lines = line_valid[0 if left_hand_traffic else 1] and \
+    (v_ego > tune.straight_min_speed or
+     abs(get_lane_curvature(v_ego, [line for line, valid in zip(road.lines, line_valid, strict=True) if valid])) > MIN_CURVE)
+
+  curvature, source = 0.0, None
+  all_lefts: list[Gap] = []
+  all_rights: list[Gap] = []
+  for p in road.points:
+    body_left, body_right = p.car - tune.half_width, p.car + tune.half_width
+    lefts, rights = [], []
+    if p.t <= MAX_EDGE_T:
+      left_edge, right_edge = p.edges
+      if left_edge is not None:
+        lefts.append(Gap(body_left - left_edge, MARGIN, EDGE))
+      if right_edge is not None:
+        rights.append(Gap(right_edge - body_right, MARGIN, EDGE))
     if guard_lines:
-      lane_width = y["right"] - y["left"] if "left" in y and "right" in y else None
-      if lane_width is None or lane_width >= MIN_LANE_WIDTH:
-        wide = lane_width is not None and lane_width >= MAX_LANE_WIDTH  # the far line is often the other road edge
-        if "left" in y and (left_hand_traffic or not wide):
-          lefts.append((body_left - y["left"], tune.line_margin, LINE))
-        if "right" in y and (not left_hand_traffic or not wide):
-          rights.append((y["right"] - body_right, tune.line_margin, LINE))
+      left_line, right_line = p.lines
+      both = all(line_valid)
+      width = right_line - left_line
+      if not both or width >= MIN_LANE_WIDTH:
+        wide = both and width >= MAX_LANE_WIDTH  # the far line is often the other road edge
+        if line_valid[0] and (left_hand_traffic or not wide):
+          lefts.append(Gap(body_left - left_line, tune.line_margin, LINE))
+        if line_valid[1] and (not left_hand_traffic or not wide):
+          rights.append(Gap(right_line - body_right, tune.line_margin, LINE))
 
     # pure pursuit: the curvature that moves the path by the push at distance x
-    point = 2 / max(x, MIN_LOOKAHEAD_DIST) ** 2 * (_push(lefts) - _push(rights))
+    (push_left, left_kind), (push_right, right_kind) = _strongest(lefts), _strongest(rights)
+    point = 2 / max(p.x, MIN_LOOKAHEAD_DIST) ** 2 * (push_left - push_right)
     if abs(point) > abs(curvature):
-      curvature = point
-      if info is not None:
-        info.source = _strongest(lefts if point > 0.0 else rights)
+      curvature, source = point, left_kind if point > 0.0 else right_kind
+    all_lefts += lefts
+    all_rights += rights
 
-    if info is not None:
-      left_gaps += [g[0] for g in lefts]
-      right_gaps += [g[0] for g in rights]
-      info.left_line |= any(g[2] == LINE for g in lefts)
-      info.right_line |= any(g[2] == LINE for g in rights)
-      info.left_edge |= any(g[2] == EDGE for g in lefts)
-      info.right_edge |= any(g[2] == EDGE for g in rights)
-
-  if info is not None:
-    info.left_gap = float(min(left_gaps, default=0.0))
-    info.right_gap = float(min(right_gaps, default=0.0))
   max_curvature = tune.max_lat_accel / max(v_ego, MIN_SPEED) ** 2
-  return float(np.clip(curvature, -max_curvature, max_curvature))
+  return float(np.clip(curvature, -max_curvature, max_curvature)), GuardInfo.of(all_lefts, all_rights, source)
 
 
 CURVATURE_EPS = 1e-9  # 1/m, a 1000 km radius: below this lane guard is doing nothing
-
 
 # why lane guard is not guarding right now, for the opview app (LaneGuardState.PausedReason in custom.capnp)
 PAUSED_NONE, PAUSED_DRIVER, PAUSED_LANE_CHANGE, PAUSED_SLOW = "none", "driverSteering", "laneChange", "slow"
@@ -160,6 +210,13 @@ class LaneGuard:
     self.target = self.curvature = self.lane_change_timer = 0.0
     self.line_valid = [False, False]  # left, right
     self.status = LaneGuardStatus()
+    self._road: Road | None = None
+
+  def _get_road(self, model_v2) -> Road:
+    # SubMaster has a new reader for each message, so the same one is the same message
+    if self._road is None or model_v2 is not self._road.model_v2:
+      self._road = Road(model_v2)
+    return self._road
 
   def update(self, v_ego, model_v2, active, blinker=False, left_hand_traffic=False, driver_steering=False):
     # active: openpilot is steering with lane guard on. driver_steering pauses it like active=False, but is reported as a pause.
@@ -169,22 +226,18 @@ class LaneGuard:
     lane_change = blinker or model_v2.meta.laneChangeState != LaneChangeState.off
     self.lane_change_timer = LANE_CHANGE_COOLDOWN if lane_change else max(self.lane_change_timer - self.dt, 0.0)
 
-    lane_lines, road_edges = model_v2.laneLines, model_v2.roadEdges
-    full = len(lane_lines) == 4 and len(model_v2.laneLineStds) == 4
-    for i, idx in enumerate((1, 2)):
-      min_prob = MIN_LINE_PROB_KEEP if self.line_valid[i] else MIN_LINE_PROB
-      self.line_valid[i] = self.lane_change_timer == 0.0 and full and \
-                           model_v2.laneLineProbs[idx] > min_prob and model_v2.laneLineStds[idx] < MAX_LINE_STD
+    road = self._get_road(model_v2)
+    if self.lane_change_timer == 0.0 and road.has_lines:
+      self.line_valid = [prob > (MIN_LINE_PROB_KEEP if valid else MIN_LINE_PROB) and std < MAX_LINE_STD
+                         for valid, (prob, std) in zip(self.line_valid, road.line_quality, strict=True)]
+    else:
+      self.line_valid = [False, False]
 
-    target = 0.0
-    info = GuardInfo()
     guarding = active and v_ego > MIN_SPEED
-    if guarding and full and len(model_v2.position.x) == ModelConstants.IDX_N and \
-       len(road_edges) == 2 and len(model_v2.roadEdgeStds) == 2:
-      left, right = ((lane_lines[idx].x, lane_lines[idx].y) if self.line_valid[i] else None for i, idx in enumerate((1, 2)))
-      left_edge, right_edge = ((e.x, e.y) if std < MAX_EDGE_STD else None for e, std in zip(road_edges, model_v2.roadEdgeStds, strict=True))
-      target = get_lane_guard_curvature(v_ego, model_v2.position.x, model_v2.position.y, left, right, left_edge, right_edge,
-                                        left_hand_traffic, self.tune, info)
+    if guarding and road.usable:
+      target, info = get_lane_guard_curvature(v_ego, road, self.line_valid, left_hand_traffic, self.tune)
+    else:
+      target, info = 0.0, GuardInfo()
 
     if self.tune.target_tau > 0.0:
       self.target += (target - self.target) * min(self.dt / self.tune.target_tau, 1.0)
@@ -207,11 +260,10 @@ class LaneGuard:
       paused = PAUSED_LANE_CHANGE  # the lines are not guarded, the road edges still are
     else:
       paused = PAUSED_NONE
-    # the push ramps out after the target drops: keep saying what it was away from until it is gone
-    if info.source is None and self.curvature != 0.0:
-      info.source = self.status.info.source
     if self.curvature == 0.0:
       info.source = None
+    elif info.source is None:  # the push ramps out after the target drops: keep saying what it was away from until it is gone
+      info.source = self.status.info.source
     self.status = LaneGuardStatus(active=guarding, paused=paused, curvature=self.curvature, info=info)
     return self.curvature
 
